@@ -187,14 +187,26 @@ impl Painter {
         if frame.width < 2.0 || frame.height < 2.0 {
             return;
         }
-        let (width, height, scale) = (canvas.width, canvas.height, canvas.scale);
-        let Some(mut target) = PixmapMut::from_bytes(canvas.pixels, width, height) else {
-            return;
-        };
-        let ts = Transform::from_scale(scale, scale);
+        let (width, scale) = (canvas.width, canvas.scale);
         let shape = shape_rect(frame.width, frame.height);
         let radius = radius_for(shape.width, shape.height);
         let grown = ((shape.height - 32.0) / (EXPANDED.1 - 32.0)).clamp(0.0, 1.0);
+        // A pill has no shadow, so only the rows it covers need any work. It
+        // redraws for hours while music plays, and this is most of its cost.
+        let height = if grown > 0.0 {
+            canvas.height
+        } else {
+            (((shape.y + shape.height + 1.0) * scale).ceil() as u32).min(canvas.height)
+        };
+        let rows = width as usize * height as usize * 4;
+        let Some(mut target) = canvas
+            .pixels
+            .get_mut(..rows)
+            .and_then(|pixels| PixmapMut::from_bytes(pixels, width, height))
+        else {
+            return;
+        };
+        let ts = Transform::from_scale(scale, scale);
         if grown > 0.0 {
             let color = Color::from_rgba8(0, 0, 0, (89.0 * grown) as u8);
             shape::shadow(&mut target, shape, radius, 10.0, 28.0, color, ts);

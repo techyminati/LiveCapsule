@@ -28,7 +28,7 @@ use objc2_foundation::{
     NSEdgeInsets, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
     NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
 };
-use objc2_quartz_core::{CADisplayLink, CALayer, CATransaction};
+use objc2_quartz_core::{kCAGravityTopLeft, CADisplayLink, CALayer, CATransaction};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -306,6 +306,9 @@ impl Host {
         // SAFETY: plain NSView initializer on a fresh allocation.
         let view: Retained<View> = unsafe { msg_send![View::alloc(mtm), initWithFrame: bounds] };
         let layer = CALayer::new();
+        // Frames leave out empty rows at the bottom, so pin them to the top.
+        // SAFETY: a system gravity constant.
+        layer.setContentsGravity(unsafe { kCAGravityTopLeft });
         // Setting the layer before wantsLayer makes the view host it.
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
@@ -598,7 +601,13 @@ impl Surface {
             },
             Instant::now(),
         );
-        let Some(image) = self.image(pixels, width, height) else {
+        // Core Animation color-matches every pixel it is given, so leave out the
+        // empty rows below the island.
+        let rows = pixels
+            .chunks_exact(width * 4)
+            .rposition(|row| !is_empty(row))
+            .map_or(1, |last| last + 1);
+        let Some(image) = self.image(pixels, width, rows) else {
             log::warn!("could not create a frame image");
             return;
         };
@@ -626,7 +635,7 @@ impl Surface {
             drop(unsafe { Box::from_raw(lease) });
             return None;
         };
-        // SAFETY: the provider holds exactly `width * 4 * height` bytes.
+        // SAFETY: the provider holds at least `width * 4 * height` bytes.
         unsafe {
             CGImage::new(
                 width,
@@ -643,6 +652,12 @@ impl Surface {
             )
         }
     }
+}
+
+/// Compares 16 bytes at a time: this runs over every empty row of every frame.
+fn is_empty(row: &[u8]) -> bool {
+    let (chunks, rest) = row.as_chunks::<16>();
+    chunks.iter().all(|c| u128::from_ne_bytes(*c) == 0) && rest.iter().all(|&byte| byte == 0)
 }
 
 /// Called once by Core Graphics, possibly off the main thread.
