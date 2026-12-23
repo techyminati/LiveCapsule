@@ -12,3 +12,4 @@ license.workspace = true
 capsule-core.workspace = true
 capsule-draw.workspace = true
 log.workspace = true
+tiny-skia.workspace = true
