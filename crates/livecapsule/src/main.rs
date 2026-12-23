@@ -2,6 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
+// LiveCapsule: a dynamic island for laptops.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! Connects the platform backends, the tray menu, and the island.

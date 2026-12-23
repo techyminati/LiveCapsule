@@ -106,6 +106,9 @@ jobs:
           IFS=',' read -ra targets <<< "$TARGETS"
           for target in "${targets[@]}"; do
             cargo build --release --locked -p livecapsule --target "$target"
+            if [ "$RUNNER_OS" = macOS ]; then
+              cargo build --release --locked -p capsule-mediaremote --target "$target"
+            fi
           done
 
       - name: Package Linux tarball and deb
@@ -150,11 +153,15 @@ jobs:
           lipo -create -output dist/livecapsule \
             target/x86_64-apple-darwin/release/livecapsule \
             target/aarch64-apple-darwin/release/livecapsule
+          lipo -create -output dist/libcapsule_mediaremote.dylib \
+            target/x86_64-apple-darwin/release/libcapsule_mediaremote.dylib \
+            target/aarch64-apple-darwin/release/libcapsule_mediaremote.dylib
           lipo -archs dist/livecapsule
-          scripts/bundle-macos.sh dist/livecapsule "$VERSION" dist/app
+          scripts/bundle-macos.sh dist/livecapsule dist/libcapsule_mediaremote.dylib "$VERSION" dist/app
           (cd dist/app && codesign -v LiveCapsule.app)
           ditto -c -k --sequesterRsrc --keepParent dist/app/LiveCapsule.app \
             "dist/livecapsule-$VERSION-macos-universal.zip"
+          rm -rf dist/app dist/livecapsule dist/libcapsule_mediaremote.dylib
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

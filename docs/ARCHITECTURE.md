@@ -13,6 +13,7 @@ capsule-core      types and traits everyone agrees on: NowPlaying, Island, Canva
 capsule-platform  media sessions and battery       one module per OS
 capsule-window    the transparent overlay window   one module per window system
 capsule-shell     tray menu, settings, open at login, single instance
+capsule-mediaremote  the macOS now-playing session, also built as a loadable library
 capsule-draw      shapes, text, glyphs, artwork, waveform (tiny-skia, cosmic-text)
 capsule-ui        presentation state, springs, scene
 livecapsule       the binary: connects all of the above
@@ -27,7 +28,7 @@ the island looks the same everywhere and can be rendered to a PNG in tests.
 | --- | --- | --- | --- |
 | Windows 10 1809+ (x64, arm64) | System media transport controls | `GetSystemPowerStatus` | Layered window |
 | Linux (x64, arm64) | MPRIS over D-Bus | UPower over D-Bus | layer-shell on Wayland, ARGB window on X11 |
-| macOS 10.15+ (Intel, Apple silicon) | MediaRemote through `osascript` | `pmset` | Borderless `NSPanel` |
+| macOS 10.15+ (Intel, Apple silicon) | MediaRemote | IOKit | Borderless `NSPanel` |
 
 GNOME on Wayland has no layer-shell, so the X11 backend runs through XWayland there.
 
@@ -40,3 +41,9 @@ resizing a native window every frame tears. Clicks outside `Island::hit_region` 
 
 The app runs all day on a battery. Backends react to events instead of polling where the OS allows
 it, and windows draw nothing while `Island::next_frame` is `Idle`.
+
+## Media on macOS
+
+macOS 15.4 and later answer MediaRemote requests only from Apple's own binaries. There, the app
+starts `/usr/bin/perl`, which loads `libcapsule_mediaremote.dylib` and exchanges JSON lines with the
+app over pipes. Older systems call the same code in-process. The helper exits when the app does.

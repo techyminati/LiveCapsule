@@ -9,3 +9,6 @@ node_modules
 .DS_Store
 *.log
 .claude/worktrees
+/packaging/arch/src
+/packaging/arch/pkg
+*.pkg.tar.zst

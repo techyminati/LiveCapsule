@@ -6,12 +6,11 @@
 
 # LiveCapsule
 
-LiveCapsule is a dynamic island for laptops. It is a small black capsule at the top centre of the
+LiveCapsule is a dynamic island for laptops. It is a small black capsule at the top center of the
 screen that shows what is playing. Click it to expand it. It is written in Rust, with no GTK and no
 webview, and it is built for Windows, Linux and macOS.
 
-This is an early version. It has not been tested on every platform, and parts of it are still in
-progress.
+This is an early version. It has not been tested on every platform.
 
 ## Platforms
 
@@ -19,7 +18,7 @@ progress.
 | --- | --- | --- | --- |
 | Windows 10 1809 and later | x64, arm64 | System media transport controls | Layered window |
 | Linux | x64, arm64 | MPRIS over D-Bus | Layer shell on Wayland, X11 window on X11 |
-| macOS 10.15 and later | Intel and Apple silicon (universal build) | MediaRemote through `osascript` | Borderless panel |
+| macOS 10.15 and later | Intel and Apple silicon (universal build) | MediaRemote | Borderless panel |
 
 On GNOME under Wayland, which has no layer shell, LiveCapsule runs through XWayland.
 
@@ -39,12 +38,18 @@ You need a stable Rust toolchain.
 cargo build --release -p livecapsule
 ```
 
+On macOS, also build the media library, which the app looks for beside its binary:
+
+```sh
+cargo build --release -p capsule-mediaremote
+```
+
 The binary is written to `target/release/livecapsule` (`livecapsule.exe` on Windows). Run the tests
 with `cargo test --workspace`.
 
 ## How it behaves
 
-- The island sits at the top centre of the screen and does not block clicks outside its shape.
+- The island sits at the top center of the screen and does not block clicks outside its shape.
 - When nothing is playing it stays small. When a media session exists it shows the artwork and a
   waveform.
 - Click the compact island to expand it. Move the pointer away to collapse it.
@@ -64,7 +69,6 @@ Builds are not signed with a paid certificate, so the system warns the first tim
 ## Known limits
 
 - Not every platform has been tested. Please report what you see.
-- Some features, such as parts of the tray menu and open at login, are not finished in this version.
 - Album art on Linux uses `curl`, which must be installed.
 - Battery information on Linux needs UPower.
 - The Inter font is included under the SIL Open Font License 1.1. The license text is in every

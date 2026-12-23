@@ -2,7 +2,7 @@
 # © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 # Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-# Maintainer: LiveCapsule contributors
+# Maintainer: Aryan Sinha <techyminati@outlook.com>
 #
 # This PKGBUILD builds from the checkout it sits in (no source download), so it
 # is meant for `makepkg` run inside a clone of the repository.
