@@ -463,6 +463,9 @@ impl IslandView {
                 .is_some_and(|(x, y)| self.pill_region().contains(x, y));
 
         let (mut w, mut h) = match presentation {
+            Presentation::Idle if self.model.privacy != Privacy::default() => {
+                self.stage.idle_with_dot()
+            }
             Presentation::Idle => self.stage.idle(),
             Presentation::Compact => self.stage.compact(),
             Presentation::Expanded => self.stage.expanded(),
@@ -614,7 +617,11 @@ impl IslandView {
     /// Where the alert on screen settles.
     fn alert_size(&mut self) -> (f32, f32) {
         match (self.alert, &self.model.output) {
-            (Some(Alert::Output(_)), Some(output)) => {
+            // Measured only while it is on screen, and not for every later frame.
+            (Some(Alert::Output(_)), Some(output))
+                if self.alert_alpha.value(self.stepped) > 0.0
+                    || matches!(self.model.presentation(), Presentation::Alert(_)) =>
+            {
                 let style = scene::alert_style(Color::WHITE);
                 let width = self.painter.measure(&output.name, &style);
                 self.stage.output_alert(width)
@@ -915,6 +922,25 @@ mod tests {
                 pixels[at..at + 3] == [0, 0, 0]
             })
         })
+    }
+
+    #[test]
+    fn the_dot_shows_beside_a_housing_even_when_idle() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_notch(Some(NOTCH), now);
+        let privacy = |microphone| Privacy {
+            microphone,
+            camera: false,
+        };
+        view.set_privacy(privacy(true), now);
+        let now = run(&mut view, now, 1500);
+        // The dot's left edge is 8.5 in from the pill's end.
+        assert!((view.width.value - NOTCH.width) / 2.0 > 8.5);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        view.set_privacy(privacy(false), now);
+        run(&mut view, now, 1500);
+        assert!(view.width.value < NOTCH.width);
     }
 
     #[test]

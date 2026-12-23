@@ -83,16 +83,19 @@ timer moves into a separate circle beside the pill (the minimal presentation).
   gray while muted. The bar follows the value with a short spring, not in jumps. The first reading never alerts.
 - **Output connected**: when the output changes to headphones or a wireless device, for 2.6 s: a headphones or
   speaker glyph, the device name (fades out if long), and "Connected" in `#8e8e93`. Going back to the built-in
-  speakers shows nothing.
+  speakers shows nothing. The pill widens up to 250 for the name; beside a housing a name that does not fit is
+  left out. Volume alerts wait 800 ms after a change of output, because the new device brings its own level.
 - **Unplugged**: "On Battery" with the percentage in white, 2.2 s. **Fully charged**: once, on reaching 100%
   while plugged in, "Fully Charged" in `#30d158`.
 - **Microphone and camera**: a steady 5 px dot at the right end of the pill, inside the shape, orange `#ff9f0a` for the
-  microphone and green `#30d158` for the camera (green wins when both are on, as on iPhone). It never
-  widens the pill and is present in every presentation. On expand it sits at the top right of the card.
+  microphone and green `#30d158` for the camera (green wins when both are on, as on iPhone). It is
+  present in every presentation and does not widen the pill, except when idle behind a camera housing, where the
+  pill reaches out 16 on each side to show it. On expand it sits at the top right of the card.
 - **Timer**: compact shows a 16 px countdown ring on the left and the remaining time on the right in `#ff9f0a`,
   12.5 px / 600, tabular. The card is 309 x 84: pause or resume and cancel as 44 px round buttons on the left
   (`#4a2f05` with an orange glyph, `#333336` with a white glyph), "Timer" and the time at 34 px / 400 in orange on
-  the right. When it ends, "Timer Done" pulses for 6 s or until clicked. It makes no sound.
+  the right. When it ends, "Timer Done" pulses for 6 s or until clicked. It makes no sound. Beside a housing the
+  compact timer is 52 wider on each side, plus 9 for hours.
 - **Timer beside music**: a 30 px circle, 6 to the right of the pill, holding the ring. It splits off with the
   same spring. Clicking it opens the timer card; clicking the pill opens music.
 

@@ -56,6 +56,13 @@ impl Stage {
             .map_or((58.0, 30.0), |n| (n.width - 3.0, n.height - 2.0))
     }
 
+    /// Idle while the microphone or camera dot is on. Behind a housing the dot
+    /// would be hidden, so the pill reaches out just far enough to show it.
+    pub fn idle_with_dot(&self) -> (f32, f32) {
+        self.notch
+            .map_or(self.idle(), |n| (n.width + 32.0, n.height))
+    }
+
     pub fn compact(&self) -> (f32, f32) {
         // Room for the artwork on one side and the waveform on the other.
         self.notch

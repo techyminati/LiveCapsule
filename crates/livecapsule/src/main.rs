@@ -184,6 +184,10 @@ impl Island for App {
 
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.view.draw(canvas, now);
+        // A timer can also end by itself.
+        if self.tray_state.has_timer != self.view.has_timer() {
+            self.update_tray();
+        }
     }
 
     fn next_frame(&self, now: Instant) -> NextFrame {

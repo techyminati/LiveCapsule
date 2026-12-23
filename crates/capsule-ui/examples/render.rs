@@ -17,7 +17,7 @@ const NOTCH: Notch = Notch {
     height: 32.0,
 };
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
-     volume muted output unplugged full mic camera timer timercard timerdone timermusic";
+     volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -158,10 +158,12 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
             );
             view.set_output(output("AirPods Pro", OutputKind::Headphones, true), start);
         }
-        "mic" | "camera" => {
-            view.set_media(Some(track(state)), start);
+        "mic" | "micidle" | "camera" => {
+            if state != "micidle" {
+                view.set_media(Some(track(state)), start);
+            }
             let privacy = Privacy {
-                microphone: state == "mic",
+                microphone: state != "camera",
                 camera: state == "camera",
             };
             view.set_privacy(privacy, start);
