@@ -10,7 +10,8 @@ LiveCapsule is a dynamic island for laptops. It is a small black capsule at the 
 screen that shows what is playing. Click it to expand it. It is written in Rust, with no GTK and no
 webview, and it is built for Windows, Linux and macOS.
 
-This is an early version. It has not been tested on every platform.
+It shows more than music: charging and battery, volume, connected headphones, microphone and camera
+use, and timers. LiveCapsule has been tested on Windows, Linux and macOS.
 
 ## Platforms
 
@@ -24,9 +25,8 @@ On GNOME under Wayland, which has no layer shell, LiveCapsule runs through XWayl
 
 ## Download a build
 
-Builds are produced by GitHub Actions. Open the Actions tab of the repository, choose a successful
-CI run, and download the artifact for your platform. Artifacts are kept for 14 days. Tagged versions
-(`v*`) also create a draft release with the same files and a `SHA256SUMS` file.
+Download the file for your system from the Releases page. Every push to `main` also builds all of
+them on GitHub Actions, where they are kept for 14 days.
 
 See [docs/INSTALL.md](docs/INSTALL.md) for what each file contains and how to install it.
 
@@ -54,7 +54,9 @@ with `cargo test --workspace`.
   waveform.
 - Click the compact island to expand it. Move the pointer away to collapse it.
 - The tray menu offers play or pause, next, previous, show or hide the island, the lens, open at
-  login, and quit.
+  login, and quit. Timers start there too.
+- On a MacBook Air with a notch the island hides behind it and grows out of it. Everywhere else it
+  floats just below the top edge of the screen.
 
 ## First open
 
@@ -68,9 +70,9 @@ Builds are not signed with a paid certificate, so the system warns the first tim
 
 ## Known limits
 
-- Not every platform has been tested. Please report what you see.
 - Album art on Linux uses `curl`, which must be installed.
-- Battery information on Linux needs UPower.
+- Battery information on Linux needs UPower, and volume and microphone status need `pactl`.
+- A running timer pauses while the laptop sleeps.
 - The Inter font is included under the SIL Open Font License 1.1. The license text is in every
   package.
 
