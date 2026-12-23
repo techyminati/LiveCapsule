@@ -105,12 +105,18 @@ Build the binary first:
 cargo build --release --locked -p livecapsule
 ```
 
-Then run the package scripts. They take the binary, the architecture or the bundle name, and the
-version:
+On macOS, build the media library as well:
 
 ```sh
-scripts/bundle-macos.sh target/release/livecapsule 0.1.0 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 0.1.0 dist
+cargo build --release --locked -p capsule-mediaremote
+```
+
+Then run the package script for your system. The last two values are the version and the output folder:
+
+```sh
+scripts/bundle-macos.sh target/release/livecapsule \
+    target/release/libcapsule_mediaremote.dylib 1.0.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 1.0.0 dist
 ```
 
 `bundle-macos.sh` must run on macOS. It uses `PlistBuddy`, `plutil` and `codesign`. `bundle-deb.sh`

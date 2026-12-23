@@ -78,8 +78,15 @@ You'll find the app in `target/release`. Run the tests with `cargo test --worksp
 know how the pieces fit together, start with the [architecture notes](docs/ARCHITECTURE.md). Sizes,
 colors and motion are written down in the [design notes](docs/DESIGN.md).
 
+### Making a release
+
+The version lives in one place, `Cargo.toml`. Change it there, run `cargo check` so `Cargo.lock` follows,
+and commit both. Then push a tag with the same number, like `v1.0.0`. GitHub builds everything and leaves
+a draft on the Releases page for you to publish.
+
 ## Good to know
 
+- The version you're running is at the bottom of the tray menu, or run `livecapsule --version`.
 - On Linux, a few things lean on tools you probably already have: `curl` for album covers, UPower for
   the battery, and `pactl` for volume and the mic.
 - GNOME on Wayland doesn't let apps pin themselves to the top of the screen, so there LiveCapsule runs

@@ -139,6 +139,12 @@ jobs:
           rm -rf dist "$stage"
           mkdir -p dist "$stage"
           install -m 755 "target/$TARGET/release/livecapsule.exe" "$stage/livecapsule.exe"
+          shown=$(powershell.exe -NoProfile -Command \
+            "(Get-Item '$(cygpath -w "$stage/livecapsule.exe")').VersionInfo.ProductVersion" | tr -d '\r')
+          if [ "$shown" != "$VERSION" ]; then
+            echo "::error::livecapsule.exe says version '$shown', not $VERSION"
+            exit 1
+          fi
           install -m 644 LICENSE README.md assets/Inter-OFL.txt "$stage/"
           powershell.exe -NoProfile -Command \
             "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "dist/$stage.zip")' -Force"

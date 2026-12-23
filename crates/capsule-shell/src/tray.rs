@@ -54,8 +54,12 @@ enum Entry {
     Item(TrayAction, &'static str),
     /// The Start Timer submenu, built from `TIMER_DURATIONS`.
     TimerSubmenu,
+    /// The app's name and version, which cannot be clicked.
+    Version,
     Separator,
 }
+
+const VERSION: &str = concat!("LiveCapsule ", env!("CARGO_PKG_VERSION"));
 
 const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::PlayPause, "Play or Pause"),
@@ -69,6 +73,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
     Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
     Entry::Separator,
+    Entry::Version,
     Entry::Item(TrayAction::Quit, "Quit LiveCapsule"),
 ];
 
@@ -270,6 +275,7 @@ fn build_menu(state: &TrayState) -> Result<tray_icon::menu::Menu, String> {
     for entry in ENTRIES {
         let item: Box<dyn IsMenuItem> = match *entry {
             Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+            Entry::Version => Box::new(MenuItem::new(VERSION, false, None)),
             Entry::TimerSubmenu => {
                 let submenu = Submenu::new("Start Timer", true);
                 for &(minutes, label) in TIMER_DURATIONS {
@@ -385,6 +391,12 @@ impl ksni::Tray for LinuxTray {
             .iter()
             .map(|entry| match *entry {
                 Entry::Separator => ksni::MenuItem::Separator,
+                Entry::Version => StandardItem {
+                    label: VERSION.into(),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
                 Entry::TimerSubmenu => {
                     let timers = TIMER_DURATIONS
                         .iter()
@@ -484,6 +496,7 @@ mod tests {
             .map(|entry| match entry {
                 Entry::Item(_, label) => *label,
                 Entry::TimerSubmenu => "Start Timer",
+                Entry::Version => VERSION,
                 Entry::Separator => "---",
             })
             .collect()
@@ -505,6 +518,7 @@ mod tests {
                 "Show Camera Lens",
                 "Open at Login",
                 "---",
+                concat!("LiveCapsule ", env!("CARGO_PKG_VERSION")),
                 "Quit LiveCapsule",
             ]
         );

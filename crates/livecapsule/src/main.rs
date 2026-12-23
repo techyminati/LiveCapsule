@@ -200,6 +200,13 @@ impl Island for App {
 }
 
 fn main() -> ExitCode {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("LiveCapsule {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     env_logger::init();
     let Some(_instance) = instance::acquire() else {
         eprintln!("LiveCapsule is already running.");
