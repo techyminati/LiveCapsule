@@ -20,6 +20,10 @@ mod os;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod os;
+// Kept at the root so its tests also run on the machines that build the other backends.
+#[cfg(any(windows, test))]
+#[path = "windows/convert.rs"]
+mod windows_convert;
 
 /// Starts every backend for this platform.
 pub fn spawn(events: Sender<PlatformEvent>) -> Arc<dyn MediaController> {
