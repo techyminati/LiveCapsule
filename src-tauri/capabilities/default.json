@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The island only listens for events and calls LiveCapsule's own commands",
+  "windows": ["island"],
+  "permissions": ["core:event:default"]
+}

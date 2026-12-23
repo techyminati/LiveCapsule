@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[package]
+name = "livecapsule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A dynamic island for laptops that never had one"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+capsule-core.workspace = true
+capsule-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger = "0.11"
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gtk-layer-shell = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSResponder", "NSEvent"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[lib]
+name = "livecapsule_lib"
