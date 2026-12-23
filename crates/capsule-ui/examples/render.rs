@@ -64,7 +64,8 @@ fn track(state: &str) -> NowPlaying {
         artwork: artwork(),
         duration_ms: Some(246_000),
         position_ms: 155_000,
-        position_at_ms: now_ms(),
+        // In the future, so slow rendering cannot move the clock off 2:35.
+        position_at_ms: now_ms() + 60_000,
         playing: state != "paused",
         rate: 1.0,
         can_next: true,

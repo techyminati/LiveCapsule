@@ -592,6 +592,7 @@ mod tests {
         let now = Instant::now();
         let mut view = view(now);
         click(&mut view, 210.0, 20.0, now);
+        view.pointer(PointerEvent::Left, now);
         let now = run(&mut view, now, 800);
         assert_eq!(view.width.target, 150.0);
         let now = run(&mut view, now, 2000);

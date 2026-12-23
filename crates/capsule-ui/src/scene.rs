@@ -212,7 +212,8 @@ impl Painter {
             return;
         };
         shape::fill(&mut target, &path, Color::BLACK, ts);
-        if frame.lens {
+        // "Not Playing" is centered right over it.
+        if frame.lens && frame.note_alpha < 0.5 {
             let y = shape.y + lerp(15.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
         }
