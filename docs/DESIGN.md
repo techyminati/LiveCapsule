@@ -1,0 +1,100 @@
+<!--
+  SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+  © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+  Licensed under the CipherOS License 2.0. See the LICENSE file.
+-->
+
+# Design specification
+
+LiveCapsule is a floating black capsule at the top center of the screen. It is a complete
+pill with desktop visible on every side, never a notch attached to the bezel.
+
+All values are logical pixels. They were measured from the reference photos.
+
+## Presentations
+
+| | Idle | Compact | Expanded |
+| --- | --- | --- | --- |
+| Size | 58 x 30 | 118 x 30 | 309 x 164 |
+| Corner radius | 15 (capsule) | 15 (capsule) | 38, continuous (superellipse-like) |
+| Shown when | Nothing is playing | A media session exists | The person clicks the compact pill |
+
+- Top gap: 6 from the screen edge in every presentation. The island grows down and out from its top center.
+- Fill: `#000`, opaque. No border, blur, glass, or gradient.
+- Shadow: idle and compact have none. Expanded: `0 10px 28px rgba(0,0,0,.35)`, faded in with the expansion.
+- On a dark desktop a 0.5 px key line `rgba(255,255,255,.08)` keeps the edge visible.
+
+## Compact
+
+- Artwork: 18 x 18, radius 5, 10 from the left edge, vertically centered.
+- Waveform: 15 x 12, 10.5 from the right edge, vertically centered. Six round-capped bars, 1.6 wide,
+  1.0 gap. Resting heights `4 8 12 12 8 4` form a diamond. Colored with the artwork's accent.
+- Lens at x = 73.
+
+## Expanded
+
+Coordinates are from the card's top-left corner.
+
+| Element | Geometry | Style |
+| --- | --- | --- |
+| Artwork | 17, 17, 54 x 54, radius 12 | cover fit |
+| Title | left 82, center y 45.5, max right 258 | 14.5 px / 700, `#fff`, tracking -0.01em |
+| Artist | left 82, center y 63 | 14.5 px / 400, `#8e8e93` |
+| Waveform | 269, center y 44, 18 x 12 | accent color, 6 bars |
+| Elapsed | left 17, center y 92 | 11.5 px / 500, tabular, `#98989d` |
+| Progress | left 51, right 58, center y 92, 5.5 tall, full radius | track `rgba(255,255,255,.12)`, fill `#808080` |
+| Remaining | right 17, center y 92 | as elapsed, prefixed with U+2212 minus |
+| Previous | center 73, 131 | 30 x 17 glyph, `#dcdcdc` |
+| Play / Pause | center 154, 131 | 22 x 30 glyph, `#dcdcdc` |
+| Next | center 235, 131 | 30 x 17 glyph, `#dcdcdc` |
+| Lens | center 168, 19 | |
+
+- Transport hit areas are at least 44 x 40. Hover: glyph goes to `#fff`. Press: scale .88.
+- Progress grows to 8 tall on hover, fill goes to `#fff`, and dragging scrubs when `canSeek`.
+- Long titles fade out at the right edge and scroll once on expand. They are never cut with an ellipsis.
+- Missing duration: hide the times, show a full-width dim track. Missing artwork: a neutral `#1c1c1e`
+  tile with a music-note glyph.
+
+## Lens
+
+A faint 7 px radial dot, `#1b2440` center fading to black, as in the photos. Purely decorative:
+it is hidden from assistive technology and can be turned off from the tray menu.
+
+## Other activities
+
+- **Charging**: when power is connected, idle or compact widens to 190 x 30 for 2.6 s. "Charging" in
+  12.5 px / 600 white on the left, percentage and a battery glyph in `#30d158` on the right.
+- **Low battery**: at 20% and 10%, unplugged: the same shape, "Low Battery", `#ff453a`.
+- **Nothing playing**: clicking the idle pill gives a small squish and widens to 150 x 30 with
+  "Not Playing" for 1.6 s.
+
+## Motion
+
+One spring drives width, height, and radius together, so the shape always reads as one object.
+
+| Transition | Response | Damping ratio |
+| --- | --- | --- |
+| Expand | 0.42 s | 0.76 |
+| Collapse | 0.38 s | 0.90 |
+| Idle to compact, alerts | 0.45 s | 0.72 |
+| Hover grow (4 px wider, 2 px taller) | 0.30 s | 0.80 |
+
+- Springs keep velocity when interrupted. Every transition can be reversed midway.
+- The artwork and the waveform are shared elements: they travel between their compact and expanded frames.
+  They never cross-fade with a copy.
+- Other content fades and unblurs (6 px to 0) with a scale from .92, starting 60 ms after the shape on
+  expand, and leaves within 120 ms on collapse.
+- Waveform bars move only while playing and settle into the resting diamond when paused.
+- Leaving the expanded island collapses it after 450 ms. Returning cancels that. Scrubbing holds it open.
+- With reduced motion: no overshoot, no travel, no blur, 150 ms cross-fades, and a static waveform.
+
+## Type
+
+System font on macOS (`-apple-system`). Bundled Inter Variable on Windows and Linux: Apple's
+license does not allow shipping SF Pro with other systems. Never below 11 px.
+
+## Accessibility
+
+- Every control is a real `button` with a label; the scrubber is a `slider` with arrow-key support.
+- Text on black: `#8e8e93` 6.5:1, `#98989d` 7.4:1, both above 4.5:1.
+- The island never takes keyboard focus from the active app, so every command is also in the tray menu.
