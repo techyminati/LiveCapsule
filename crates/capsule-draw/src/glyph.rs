@@ -2,7 +2,9 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-use crate::{Color, PixmapMut, Transform};
+use crate::{shape, Color, PixmapMut, Transform};
+use capsule_core::Rect;
+use tiny_skia::PathBuilder;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Glyph {
@@ -22,11 +24,108 @@ pub enum Glyph {
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
 pub fn draw(
-    _canvas: &mut PixmapMut,
-    _glyph: Glyph,
-    _center: (f32, f32),
-    _scale: f32,
-    _color: Color,
-    _ts: Transform,
+    canvas: &mut PixmapMut,
+    glyph: Glyph,
+    center: (f32, f32),
+    scale: f32,
+    color: Color,
+    ts: Transform,
 ) {
+    // Everything below is drawn around the origin.
+    let ts = ts.pre_translate(center.0, center.1).pre_scale(scale, scale);
+    let mut pb = PathBuilder::new();
+    match glyph {
+        Glyph::Pause => {
+            for x in [-11.0, 2.2] {
+                let bar = Rect::new(x, -14.7, 8.8, 29.4);
+                if let Some(path) = shape::continuous_rect(bar, 2.2) {
+                    shape::fill(canvas, &path, color, ts);
+                }
+            }
+            return;
+        }
+        Glyph::Play => triangle(&mut pb, -10.5, 12.6, 14.6, 2.6),
+        Glyph::Next => {
+            triangle(&mut pb, -15.0, 0.9, 8.8, 1.7);
+            triangle(&mut pb, -0.3, 15.6, 8.8, 1.7);
+        }
+        Glyph::Previous => {
+            triangle(&mut pb, 15.0, -0.9, 8.8, 1.7);
+            triangle(&mut pb, 0.3, -15.6, 8.8, 1.7);
+        }
+        Glyph::MusicNote => note(&mut pb),
+        Glyph::Battery { percent } => {
+            battery(canvas, percent, color, ts);
+            return;
+        }
+    }
+    if let Some(path) = pb.finish() {
+        shape::fill(canvas, &path, color, ts);
+    }
+}
+
+/// An isosceles triangle from the vertical side at `base` to the point at
+/// `tip`, `half` tall on each side of the axis, with rounded corners. A
+/// mirrored triangle keeps the same winding, so overlapping ones merge.
+fn triangle(pb: &mut PathBuilder, base: f32, tip: f32, half: f32, round: f32) {
+    let mut v = [(base, -half), (tip, 0.0), (base, half)];
+    if tip < base {
+        v.reverse();
+    }
+    for i in 0..3 {
+        let (p, prev, next) = (v[i], v[(i + 2) % 3], v[(i + 1) % 3]);
+        let toward = |q: (f32, f32)| {
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            let k = round / dx.hypot(dy);
+            (p.0 + dx * k, p.1 + dy * k)
+        };
+        let (a, b) = (toward(prev), toward(next));
+        if i == 0 {
+            pb.move_to(a.0, a.1);
+        } else {
+            pb.line_to(a.0, a.1);
+        }
+        pb.quad_to(p.0, p.1, b.0, b.1);
+    }
+    pb.close();
+}
+
+/// An eighth note. Every part winds clockwise so the overlaps stay filled.
+fn note(pb: &mut PathBuilder) {
+    if let Some(head) = tiny_skia::Rect::from_ltrb(-7.5, 2.0, 1.8, 10.0) {
+        pb.push_oval(head);
+    }
+    pb.move_to(-0.4, -9.0);
+    pb.quad_to(-0.4, -10.2, 0.8, -10.0);
+    pb.cubic_to(2.0, -6.0, 8.0, -5.5, 7.6, 0.5);
+    pb.quad_to(7.4, 2.6, 6.2, 3.6);
+    pb.cubic_to(7.0, -1.0, 4.5, -3.0, 1.8, -3.6);
+    pb.line_to(1.8, 6.0);
+    pb.line_to(-0.4, 6.0);
+    pb.close();
+}
+
+fn battery(canvas: &mut PixmapMut, percent: u8, color: Color, ts: Transform) {
+    let mut dim = color;
+    dim.set_alpha(color.alpha() * 0.45);
+
+    let outline = Rect::new(-12.0, -5.5, 21.0, 11.0);
+    if let Some(path) = shape::continuous_rect(outline, 3.2) {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(dim);
+        let stroke = tiny_skia::Stroke {
+            width: 1.0,
+            ..tiny_skia::Stroke::default()
+        };
+        canvas.stroke_path(&path, &paint, &stroke, ts, None);
+    }
+    let nub = Rect::new(10.7, -2.0, 1.6, 4.0);
+    if let Some(path) = shape::continuous_rect(nub, 0.8) {
+        shape::fill(canvas, &path, dim, ts);
+    }
+    let level = f32::from(percent.min(100)) / 100.0;
+    let inner = Rect::new(-10.5, -4.0, 18.0 * level, 8.0);
+    if let Some(path) = shape::continuous_rect(inner, 1.8) {
+        shape::fill(canvas, &path, color, ts);
+    }
 }
