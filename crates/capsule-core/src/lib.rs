@@ -2,10 +2,13 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Types shared by the platform backends, the Tauri shell, and (mirrored in
-//! `ui/src/contract.ts`) the interface. This crate has no platform code.
+//! Types and traits every other crate agrees on. No platform code lives here.
+
+mod island;
+pub use island::*;
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A snapshot of the active media session.
@@ -13,8 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Backends send a new snapshot only when something a person could notice
 /// changes. Ordinary playback progress is not a change: the UI extrapolates
 /// from `position_ms`, `position_at_ms`, and `rate`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NowPlaying {
     /// Changes whenever the track changes. Opaque to the UI.
     pub track_id: String,
@@ -23,8 +25,8 @@ pub struct NowPlaying {
     pub album: String,
     /// Human-readable name of the player, such as "Spotify". May be empty.
     pub source: String,
-    /// `data:` or `https:` URL, or `None` when the player offers no artwork.
-    pub artwork: Option<String>,
+    /// Encoded PNG, JPEG, or WebP bytes, or `None` when the player offers no artwork.
+    pub artwork: Option<Arc<[u8]>>,
     /// `None` for live streams and players that do not report a duration.
     pub duration_ms: Option<u64>,
     pub position_ms: u64,
@@ -72,21 +74,37 @@ impl NowPlaying {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerState {
     pub percent: u8,
     pub plugged_in: bool,
     pub charging: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaCommand {
     Toggle,
     Next,
     Previous,
     Seek { position_ms: u64 },
+}
+
+/// What a person can change from the tray menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub show_island: bool,
+    /// Draw the faint camera lens seen in the reference photos.
+    pub show_lens: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            show_island: true,
+            show_lens: true,
+        }
+    }
 }
 
 /// What a platform backend reports to the shell.
@@ -150,13 +168,5 @@ mod tests {
         assert!(!t.differs_from(&next));
         next.position_ms = 30_000;
         assert!(t.differs_from(&next));
-    }
-
-    #[test]
-    fn commands_use_the_wire_format_the_ui_sends() {
-        let c: MediaCommand = serde_json::from_str(r#"{"type":"seek","positionMs":5}"#).unwrap();
-        assert_eq!(c, MediaCommand::Seek { position_ms: 5 });
-        let c: MediaCommand = serde_json::from_str(r#"{"type":"toggle"}"#).unwrap();
-        assert_eq!(c, MediaCommand::Toggle);
     }
 }

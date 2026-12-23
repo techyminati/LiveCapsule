@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+// © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+// Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+//! The contract between a native window and what is drawn inside it.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+/// The window never resizes. The island is drawn centered inside it.
+/// Logical pixels.
+pub const WINDOW_WIDTH: f32 = 420.0;
+pub const WINDOW_HEIGHT: f32 = 240.0;
+
+/// Logical pixels from the window's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+}
+
+/// Premultiplied RGBA8, tightly packed: `pixels.len() == width * height * 4`.
+pub struct Canvas<'a> {
+    /// Physical pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    pub pixels: &'a mut [u8],
+}
+
+/// Coordinates are logical pixels from the window's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    Moved {
+        x: f32,
+        y: f32,
+    },
+    /// The pointer left the hit region or the window. Not sent during a drag.
+    Left,
+    /// Primary button only.
+    Down {
+        x: f32,
+        y: f32,
+    },
+    Up {
+        x: f32,
+        y: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextFrame {
+    /// Something is moving: draw again on the next display refresh.
+    Now,
+    /// Nothing moves until this moment.
+    At(Instant),
+    /// Nothing moves until a wake or pointer event.
+    Idle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Exit,
+}
+
+/// What a native window hosts. Every method runs on the window's thread.
+///
+/// The window calls `next_frame` and `hit_region` again after each `wake`,
+/// `pointer`, and `draw`, and draws when `next_frame` says so. It must not
+/// draw or wake the CPU while the answer is `Idle`.
+pub trait Island {
+    /// Called after someone used the [`Waker`].
+    fn wake(&mut self, now: Instant) -> Flow;
+    fn pointer(&mut self, event: PointerEvent, now: Instant);
+    /// Overwrites every pixel, transparent ones included.
+    fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant);
+    fn next_frame(&self, now: Instant) -> NextFrame;
+    /// Clicks outside this rectangle go to whatever is behind the window.
+    /// An empty rectangle passes everything through.
+    fn hit_region(&self) -> Rect;
+}
+
+/// Asks the window to call [`Island::wake`] soon. Works from any thread, and
+/// several calls may be merged into one.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Creates the island. The window calls it once, on its own thread, after the
+/// native application object exists and before the event loop starts, so tray
+/// icons may be created inside it.
+pub type BuildIsland = Box<dyn FnOnce(Waker) -> Box<dyn Island>>;
