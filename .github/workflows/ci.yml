@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-${{ matrix.os }}
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  build:
+    name: build ${{ matrix.id }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-22.04
+            kind: linux
+            deb_arch: amd64
+            tar_arch: x64
+            targets: x86_64-unknown-linux-gnu
+          - id: linux-arm64
+            os: ubuntu-22.04-arm
+            kind: linux
+            deb_arch: arm64
+            tar_arch: arm64
+            targets: aarch64-unknown-linux-gnu
+          - id: windows-x64
+            os: windows-latest
+            kind: windows
+            tar_arch: x64
+            targets: x86_64-pc-windows-msvc
+          - id: windows-arm64
+            os: windows-latest
+            kind: windows
+            tar_arch: arm64
+            # Cross-compiled from the x64 runner with the ARM64 MSVC tools.
+            targets: aarch64-pc-windows-msvc
+          - id: macos-universal
+            os: macos-latest
+            kind: macos
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-${{ matrix.id }}
+
+      - name: Build
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          IFS=',' read -ra targets <<< "$TARGETS"
+          for target in "${targets[@]}"; do
+            cargo build --release --locked -p livecapsule --target "$target"
+          done
+
+      - name: Package Linux tarball and deb
+        if: matrix.kind == 'linux'
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          TAG_ARCH: ${{ matrix.tar_arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          TARGET: ${{ matrix.targets }}
+        run: |
+          stage="livecapsule-$VERSION-linux-$TAG_ARCH"
+          rm -rf dist "$stage"
+          mkdir -p dist "$stage"
+          install -m 755 "target/$TARGET/release/livecapsule" "$stage/livecapsule"
+          install -m 644 LICENSE README.md assets/Inter-OFL.txt assets/icon.png \
+            packaging/linux/livecapsule.desktop "$stage/"
+          tar -czf "dist/$stage.tar.gz" "$stage"
+          scripts/bundle-deb.sh "target/$TARGET/release/livecapsule" "$DEB_ARCH" "$VERSION" dist
+
+      - name: Package Windows zip
+        if: matrix.kind == 'windows'
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          TAG_ARCH: ${{ matrix.tar_arch }}
+          TARGET: ${{ matrix.targets }}
+        run: |
+          stage="livecapsule-$VERSION-windows-$TAG_ARCH"
+          rm -rf dist "$stage"
+          mkdir -p dist "$stage"
+          install -m 755 "target/$TARGET/release/livecapsule.exe" "$stage/livecapsule.exe"
+          install -m 644 LICENSE README.md assets/Inter-OFL.txt "$stage/"
+          powershell.exe -NoProfile -Command \
+            "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "dist/$stage.zip")' -Force"
+
+      - name: Package macOS app
+        if: matrix.kind == 'macos'
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          rm -rf dist
+          mkdir -p dist/app
+          lipo -create -output dist/livecapsule \
+            target/x86_64-apple-darwin/release/livecapsule \
+            target/aarch64-apple-darwin/release/livecapsule
+          lipo -archs dist/livecapsule
+          scripts/bundle-macos.sh dist/livecapsule "$VERSION" dist/app
+          (cd dist/app && codesign -v LiveCapsule.app)
+          ditto -c -k --sequesterRsrc --keepParent dist/app/LiveCapsule.app \
+            "dist/livecapsule-$VERSION-macos-universal.zip"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: livecapsule-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  arch:
+    name: arch package
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: archlinux:latest
+    steps:
+      # Install git before checkout: the checkout action runs inside this container.
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm base-devel cargo git
+          useradd --create-home builder
+
+      - uses: actions/checkout@v5
+
+      - name: Build package as a non-root user
+        run: |
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash -c \
+            "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm --cleanbuild --force"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: livecapsule-arch
+          path: packaging/arch/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 14
