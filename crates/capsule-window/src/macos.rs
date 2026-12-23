@@ -161,7 +161,9 @@ fn waker() -> Waker {
 pub fn run(build: BuildIsland) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("the window must run on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // Entering the loop as an accessory takes focus from the frontmost app, so
+    // start as a background process and become an accessory once it runs.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     app.finishLaunching();
 
     let island = build(waker());
@@ -171,6 +173,10 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     let monitors = monitor_pointer();
     let observers = observe_displays();
     HOST.with(|cell| *cell.borrow_mut() = Some(host));
+    later(|host| {
+        NSApplication::sharedApplication(host.mtm)
+            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    });
     with_host(Host::update);
 
     app.run();
