@@ -5,7 +5,7 @@
 //! Layout and drawing. Takes a finished description of one frame.
 
 use crate::model::Alert;
-use capsule_core::{Canvas, NowPlaying, Rect, WINDOW_WIDTH};
+use capsule_core::{Canvas, Notch, NowPlaying, Rect, WINDOW_WIDTH};
 use capsule_draw::{
     artwork::Artwork,
     glyph::{self, Glyph},
@@ -29,14 +29,79 @@ pub const PROGRESS_Y: f32 = 92.0;
 pub const TITLE_LEFT: f32 = 82.0;
 pub const TITLE_RIGHT: f32 = 258.0;
 
-pub fn shape_rect(width: f32, height: f32) -> Rect {
-    Rect::new((WINDOW_WIDTH - width) / 2.0, TOP, width, height)
+/// Sizes that depend on the display. Without a camera housing the island floats
+/// just below the bezel. With one, it hides behind it, and grows out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stage {
+    pub notch: Option<Notch>,
 }
 
-pub fn radius_for(width: f32, height: f32) -> f32 {
-    let half = width.min(height) / 2.0;
-    let grown = ((height - 32.0) / (EXPANDED.1 - 32.0)).clamp(0.0, 1.0);
-    half.min(15.0 + 1.0 + (EXPANDED_RADIUS - 16.0) * grown)
+impl Stage {
+    /// Height of every pill.
+    pub fn rest(&self) -> f32 {
+        self.notch.map_or(30.0, |n| n.height)
+    }
+
+    pub fn idle(&self) -> (f32, f32) {
+        // A little smaller than the housing, so that no edge shows around it.
+        self.notch
+            .map_or((58.0, 30.0), |n| (n.width - 3.0, n.height - 2.0))
+    }
+
+    pub fn compact(&self) -> (f32, f32) {
+        // Room for the artwork on one side and the waveform on the other.
+        self.notch
+            .map_or((118.0, 30.0), |n| (n.width + 80.0, n.height))
+    }
+
+    pub fn alert(&self) -> (f32, f32) {
+        self.notch.map_or((190.0, 30.0), |n| {
+            ((n.width + 200.0).min(WINDOW_WIDTH - 12.0), n.height)
+        })
+    }
+
+    pub fn note(&self) -> (f32, f32) {
+        self.notch
+            .map_or((150.0, 30.0), |n| (n.width + 12.0, n.height + 28.0))
+    }
+
+    pub fn expanded(&self) -> (f32, f32) {
+        (EXPANDED.0, EXPANDED.1 + self.drop())
+    }
+
+    /// How far the card's content moves down to clear the housing.
+    fn drop(&self) -> f32 {
+        self.notch.map_or(0.0, |n| (n.height - 10.0).max(0.0))
+    }
+
+    pub fn shape(&self, (width, height): (f32, f32)) -> Rect {
+        let top = if self.notch.is_some() { 0.0 } else { TOP };
+        Rect::new((WINDOW_WIDTH - width) / 2.0, top, width, height)
+    }
+
+    /// Top-left corner that the expanded card's coordinates count from.
+    pub fn card(&self) -> (f32, f32) {
+        let shape = self.shape(self.expanded());
+        (shape.x, shape.y + self.drop())
+    }
+
+    /// 0 for a pill, 1 for the full card.
+    fn grown(&self, height: f32) -> f32 {
+        let pill = self.rest() + 2.0;
+        ((height - pill) / (self.expanded().1 - pill)).clamp(0.0, 1.0)
+    }
+
+    fn radius(&self, (width, height): (f32, f32)) -> f32 {
+        let small = if self.notch.is_some() { 10.0 } else { 16.0 };
+        let half = width.min(height) / 2.0;
+        half.min(lerp(small, EXPANDED_RADIUS, self.grown(height)))
+    }
+
+    /// What is painted: flush with the screen's top edge beside a housing.
+    fn outline(&self, shape: Rect) -> Rect {
+        let above = if self.notch.is_some() { 60.0 } else { 0.0 };
+        Rect::new(shape.x, shape.y - above, shape.width, shape.height + above)
+    }
 }
 
 pub struct Track<'a> {
@@ -52,6 +117,7 @@ impl Track<'_> {
 }
 
 pub struct Frame<'a> {
+    pub stage: Stage,
     pub width: f32,
     pub height: f32,
     pub media: Option<&'a NowPlaying>,
@@ -188,9 +254,10 @@ impl Painter {
             return;
         }
         let (width, scale) = (canvas.width, canvas.scale);
-        let shape = shape_rect(frame.width, frame.height);
-        let radius = radius_for(shape.width, shape.height);
-        let grown = ((shape.height - 32.0) / (EXPANDED.1 - 32.0)).clamp(0.0, 1.0);
+        let stage = frame.stage;
+        let shape = stage.shape((frame.width, frame.height));
+        let radius = stage.radius((frame.width, frame.height));
+        let grown = stage.grown(shape.height);
         // A pill has no shadow, so only the rows it covers need any work. It
         // redraws for hours while music plays, and this is most of its cost.
         let height = if grown > 0.0 {
@@ -212,20 +279,21 @@ impl Painter {
             shape::shadow(&mut target, shape, radius, 10.0, 28.0, color, ts);
         }
         // The key line that keeps the edge visible on dark desktops.
+        let outline = stage.outline(shape);
         let rim = Rect::new(
-            shape.x - 0.5,
-            shape.y - 0.5,
-            shape.width + 1.0,
-            shape.height + 1.0,
+            outline.x - 0.5,
+            outline.y - 0.5,
+            outline.width + 1.0,
+            outline.height + 1.0,
         );
         let white = Color::from_rgba8(255, 255, 255, 20);
         fill_rect(&mut target, rim, radius + 0.5, white, ts);
-        let Some(path) = shape::continuous_rect(shape, radius) else {
+        let Some(path) = shape::continuous_rect(outline, radius) else {
             return;
         };
         shape::fill(&mut target, &path, Color::BLACK, ts);
         // "Not Playing" is centered right over it.
-        if frame.lens && frame.note_alpha < 0.5 {
+        if frame.lens && frame.note_alpha < 0.5 && stage.notch.is_none() {
             let y = shape.y + lerp(15.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
         }
@@ -237,7 +305,7 @@ impl Painter {
             self.layer = Pixmap::new(width, height);
         }
         // The travelling artwork stays above content that is still arriving.
-        self.card(&mut target, frame, shape, &path, ts);
+        self.card(&mut target, frame, &path, ts);
         self.shared(&mut target, frame, shape, grown, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
     }
@@ -273,14 +341,15 @@ impl Painter {
         }
         let middle = shape.y + shape.height / 2.0;
         let right = shape.x + shape.width;
+        let drop = frame.stage.drop();
         let art = lerp_rect(
             Rect::new(shape.x + 10.0, middle - 9.0, 18.0, 18.0),
-            Rect::new(shape.x + 17.0, shape.y + 17.0, 54.0, 54.0),
+            Rect::new(shape.x + 17.0, shape.y + drop + 17.0, 54.0, 54.0),
             grown,
         );
         let wave = lerp_rect(
             Rect::new(right - 25.5, middle - 6.0, 15.0, 12.0),
-            Rect::new(shape.x + 269.0, shape.y + 38.0, 18.0, 12.0),
+            Rect::new(shape.x + 269.0, shape.y + drop + 38.0, 18.0, 12.0),
             grown,
         );
         let radius = lerp(4.5, 10.0, grown);
@@ -302,14 +371,7 @@ impl Painter {
         });
     }
 
-    fn card(
-        &mut self,
-        canvas: &mut PixmapMut,
-        frame: &Frame<'_>,
-        shape: Rect,
-        clip: &Path,
-        ts: Transform,
-    ) {
+    fn card(&mut self, canvas: &mut PixmapMut, frame: &Frame<'_>, clip: &Path, ts: Transform) {
         let alpha = frame.card_alpha;
         let Some(media) = frame.media.filter(|_| alpha > 0.001) else {
             return;
@@ -320,8 +382,7 @@ impl Painter {
             (0.0, 1.0)
         };
         // Content is laid out on the settled card and scales about its top center.
-        let x = (WINDOW_WIDTH - EXPANDED.0) / 2.0;
-        let y = shape.y;
+        let (x, y) = frame.stage.card();
         let inner = ts
             .pre_translate(WINDOW_WIDTH / 2.0, y)
             .pre_scale(zoom, zoom)
@@ -378,11 +439,12 @@ impl Painter {
                     ("Low Battery", p, Color::from_rgba8(0xff, 0x45, 0x3a, 255))
                 }
             };
-            let left = (WINDOW_WIDTH - 190.0) / 2.0;
+            let settled = frame.stage.shape(frame.stage.alert());
+            let left = settled.x;
             self.layered(canvas, frame.alert_alpha, 0.0, clip, ts, |text, layer| {
                 let white = style(12.5, 600, Color::WHITE);
                 text.draw(layer, label, &white, left + 14.0, middle, None, ts);
-                let center = (left + 190.0 - 14.0 - 12.5, middle);
+                let center = (left + settled.width - 14.0 - 12.5, middle);
                 glyph::draw(layer, Glyph::Battery { percent }, center, 1.0, color, ts);
                 let value = format!("{percent}%");
                 let tinted = Style {
@@ -397,7 +459,16 @@ impl Painter {
             self.layered(canvas, frame.note_alpha, 0.0, clip, ts, |text, layer| {
                 let white = style(12.5, 600, Color::WHITE);
                 let x = (WINDOW_WIDTH - text.measure("Not Playing", &white)) / 2.0;
-                text.draw(layer, "Not Playing", &white, x, middle, None, ts);
+                let below = frame.stage.notch.map(|n| shape.y + n.height + 11.0);
+                text.draw(
+                    layer,
+                    "Not Playing",
+                    &white,
+                    x,
+                    below.unwrap_or(middle),
+                    None,
+                    ts,
+                );
             });
         }
     }
@@ -522,7 +593,30 @@ mod tests {
     fn times_and_radii() {
         assert_eq!(clock(155), "2:35");
         assert_eq!(clock(3_725), "1:02:05");
-        assert_eq!(radius_for(118.0, 30.0), 15.0);
-        assert_eq!(radius_for(EXPANDED.0, EXPANDED.1), EXPANDED_RADIUS);
+        for stage in [Stage::default(), NOTCHED] {
+            assert_eq!(stage.radius(stage.expanded()), EXPANDED_RADIUS);
+        }
+        assert_eq!(Stage::default().radius((118.0, 30.0)), 15.0);
+    }
+
+    const NOTCHED: Stage = Stage {
+        notch: Some(Notch {
+            width: 179.0,
+            height: 32.0,
+        }),
+    };
+
+    #[test]
+    fn a_camera_housing_hides_the_idle_pill_and_covers_no_content() {
+        let housing = NOTCHED.shape((179.0, 32.0));
+        let idle = NOTCHED.shape(NOTCHED.idle());
+        assert_eq!(idle.y, 0.0);
+        assert!(idle.x > housing.x && idle.height < housing.height);
+        // Artwork (28 wide with its margin) and waveform fit beside it.
+        let compact = NOTCHED.shape(NOTCHED.compact());
+        assert!(compact.x + 28.0 < housing.x);
+        // The card's topmost content starts 17 below its origin.
+        assert!(NOTCHED.card().1 + 17.0 > housing.height);
+        assert!(NOTCHED.expanded().1 < capsule_core::WINDOW_HEIGHT);
     }
 }

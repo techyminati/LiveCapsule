@@ -2,7 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! `render <out.png> <state> [scale]`: draws one state over a striped wallpaper.
+//! `render <out.png> <state> [scale] [notch]`: draws one state over a striped wallpaper.
 
 use capsule_core::*;
 use capsule_ui::IslandView;
@@ -11,6 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as Area, Transform};
 
+/// A 13-inch MacBook Air.
+const NOTCH: Notch = Notch {
+    width: 179.0,
+    height: 32.0,
+};
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
@@ -74,7 +79,7 @@ fn track(state: &str) -> NowPlaying {
     }
 }
 
-fn render(state: &str, scale: f32) -> Option<Pixmap> {
+fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     let (width, height) = (
         (WINDOW_WIDTH * scale) as u32,
         (WINDOW_HEIGHT * scale) as u32,
@@ -82,6 +87,9 @@ fn render(state: &str, scale: f32) -> Option<Pixmap> {
     let mut island = Pixmap::new(width, height)?;
     let mut now = Instant::now();
     let mut view = IslandView::new(Settings::default(), false, now);
+    if notched {
+        view.set_notch(Some(NOTCH), now);
+    }
     let mut run = |view: &mut IslandView, millis: u64| {
         for _ in 0..millis / 16 {
             now += Duration::from_millis(16);
@@ -143,21 +151,28 @@ fn render(state: &str, scale: f32) -> Option<Pixmap> {
     }
     let paint = PixmapPaint::default();
     wallpaper.draw_pixmap(0, 0, island.as_ref(), &paint, Transform::identity(), None);
+    if notched {
+        // The housing itself, in gray so that the island shows around it.
+        let x = (WINDOW_WIDTH - NOTCH.width) / 2.0;
+        let gray = (0x3a, 0x3a, 0x3c);
+        block(&mut wallpaper, x, 0.0, NOTCH.width, NOTCH.height, gray, ts);
+    }
     Some(wallpaper)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(out), Some(state)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: render <out.png> <{STATES}> [scale]");
+        eprintln!("usage: render <out.png> <{STATES}> [scale] [notch]");
         return ExitCode::FAILURE;
     };
     let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.0f32);
+    let notched = args.get(3).is_some_and(|s| s == "notch");
     if !STATES.split(' ').any(|s| s == state) || !(0.5..=8.0).contains(&scale) {
         eprintln!("unknown state or scale");
         return ExitCode::FAILURE;
     }
-    match render(state, scale).map(|p| p.save_png(out)) {
+    match render(state, scale, notched).map(|p| p.save_png(out)) {
         Some(Ok(())) => ExitCode::SUCCESS,
         _ => {
             eprintln!("could not write {out}");

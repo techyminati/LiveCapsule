@@ -40,6 +40,13 @@ impl Rect {
     }
 }
 
+/// A camera housing cut into the top center of the display. Logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Notch {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// Premultiplied RGBA8, tightly packed: `pixels.len() == width * height * 4`.
 pub struct Canvas<'a> {
     /// Physical pixels.
@@ -95,6 +102,9 @@ pub trait Island {
     /// Called after someone used the [`Waker`].
     fn wake(&mut self, now: Instant) -> Flow;
     fn pointer(&mut self, event: PointerEvent, now: Instant);
+    /// Tells the island about the display it is on, before the first draw and
+    /// after each display change. The window's top edge is the screen's.
+    fn set_notch(&mut self, _notch: Option<Notch>, _now: Instant) {}
     /// Overwrites every pixel, transparent ones included.
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant);
     fn next_frame(&self, now: Instant) -> NextFrame;

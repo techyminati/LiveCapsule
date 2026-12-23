@@ -7,7 +7,8 @@
 
 use block2::RcBlock;
 use capsule_core::{
-    BuildIsland, Canvas, Flow, Island, NextFrame, PointerEvent, Waker, WINDOW_HEIGHT, WINDOW_WIDTH,
+    BuildIsland, Canvas, Flow, Island, NextFrame, Notch, PointerEvent, Waker, WINDOW_HEIGHT,
+    WINDOW_WIDTH,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, NSObjectProtocol};
@@ -25,12 +26,12 @@ use objc2_core_graphics::{
     CGImageAlphaInfo,
 };
 use objc2_foundation::{
-    NSEdgeInsets, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
-    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
+    NSData, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue, NSPoint,
+    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 use objc2_quartz_core::{kCAGravityTopLeft, CADisplayLink, CALayer, CATransaction};
 use std::cell::RefCell;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -270,6 +271,7 @@ struct Host {
     pressed: bool,
     last_move: (f32, f32),
     exiting: bool,
+    is_air: bool,
 }
 
 impl Host {
@@ -356,10 +358,11 @@ impl Host {
             pressed: false,
             last_move: (f32::NAN, f32::NAN),
             exiting: false,
+            is_air: is_macbook_air(),
         })
     }
 
-    /// Centers the window at the top of the primary display, below any notch.
+    /// Centers the window at the top of the primary display.
     fn reposition(&mut self) {
         let screens = NSScreen::screens(self.mtm);
         // The first screen is the one with the menu bar.
@@ -367,12 +370,15 @@ impl Host {
             return;
         };
         let frame = screen.frame();
-        let inset = if screen.respondsToSelector(sel!(safeAreaInsets)) {
-            let insets: NSEdgeInsets = screen.safeAreaInsets();
-            insets.top.max(0.0)
-        } else {
-            0.0
+        // Only the MacBook Air's island grows out of the camera housing. On
+        // other Macs that have one, the pill floats right below it instead.
+        let housing = notch(&screen);
+        let (notch, inset) = match housing {
+            Some(notch) if self.is_air => (Some(notch), 0.0),
+            Some(notch) => (None, f64::from(notch.height)),
+            None => (None, 0.0),
         };
+        self.island.set_notch(notch, Instant::now());
         let width = f64::from(WINDOW_WIDTH);
         let height = f64::from(WINDOW_HEIGHT);
         let origin = NSPoint::new(
@@ -534,6 +540,52 @@ impl Host {
         self.island.pointer(event, Instant::now());
         self.update();
     }
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IORegistryEntryFromPath(port: u32, path: *const c_char) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: *const NSString,
+        allocator: *const c_void,
+        options: u32,
+    ) -> *mut AnyObject;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+
+/// Every Mac with a camera housing has Apple silicon, and those carry a
+/// product name such as "MacBook Air (13-inch, M3, 2024)".
+fn is_macbook_air() -> bool {
+    let key = NSString::from_str("product-name");
+    // SAFETY: a valid path and key. The property is null or an owned object,
+    // which `Retained` takes over, and the entry is released once.
+    let name = unsafe {
+        let entry = IORegistryEntryFromPath(0, c"IODeviceTree:/product".as_ptr());
+        if entry == 0 {
+            return false;
+        }
+        let name = IORegistryEntryCreateCFProperty(entry, &*key, std::ptr::null(), 0);
+        IOObjectRelease(entry);
+        Retained::from_raw(name)
+    };
+    name.and_then(|name| name.downcast::<NSData>().ok())
+        .is_some_and(|name| name.to_vec().starts_with(b"MacBook Air"))
+}
+
+/// The camera housing, which only macOS 12 and later can describe.
+fn notch(screen: &NSScreen) -> Option<Notch> {
+    if !screen.respondsToSelector(sel!(auxiliaryTopLeftArea)) {
+        return None;
+    }
+    let height = screen.safeAreaInsets().top;
+    let sides =
+        screen.auxiliaryTopLeftArea().size.width + screen.auxiliaryTopRightArea().size.width;
+    let width = screen.frame().size.width - sides;
+    (height > 0.0 && sides > 0.0 && width > 0.0).then_some(Notch {
+        width: width as f32,
+        height: height as f32,
+    })
 }
 
 fn timer(delay: f64, repeats: bool) -> Retained<NSTimer> {

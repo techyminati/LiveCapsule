@@ -24,6 +24,16 @@ All values are logical pixels. They were measured from the reference photos.
 - Shadow: idle and compact have none. Expanded: `0 10px 28px rgba(0,0,0,.35)`, faded in with the expansion.
 - On a dark desktop a 0.5 px key line `rgba(255,255,255,.08)` keeps the edge visible.
 
+## Displays with a camera housing
+
+| Mac | Island |
+| --- | --- |
+| No housing | Floats 6 below the bezel, as above |
+| MacBook Air with a housing | Idle hides behind it. Compact is as tall as the housing and 40 wider on each side, artwork left and waveform right. The card opens from the top edge with its content moved below the housing |
+| Any other Mac with a housing | Floats 6 below the housing, because a pill any higher would be behind the camera |
+
+The housing's size comes from the system. The lens is not drawn on an island that has a real one.
+
 ## Compact
 
 - Artwork: 18 x 18, radius 4.5, 10 from the left edge, vertically centered.

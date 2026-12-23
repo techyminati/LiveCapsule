@@ -12,7 +12,7 @@ mod tween;
 use capsule_core::*;
 use capsule_draw::artwork::Artwork;
 use model::{Alert, Model, Presentation};
-use scene::{Control, Painter};
+use scene::{Control, Painter, Stage};
 use spring::Spring;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +47,7 @@ impl Shown {
 }
 
 pub struct IslandView {
+    stage: Stage,
     settings: Settings,
     reduced_motion: bool,
     model: Model,
@@ -80,6 +81,7 @@ impl IslandView {
     pub fn new(settings: Settings, reduced_motion: bool, now: Instant) -> Self {
         let hidden = Tween::new(0.0, now);
         let mut view = Self {
+            stage: Stage::default(),
             settings,
             reduced_motion,
             model: Model::default(),
@@ -124,6 +126,18 @@ impl IslandView {
         self.step(now);
         self.model.set_power(power, now);
         self.sync(now);
+    }
+
+    /// The camera housing of the display the island is on, if it has one.
+    pub fn set_notch(&mut self, notch: Option<Notch>, now: Instant) {
+        if self.stage.notch == notch {
+            return;
+        }
+        self.stage = Stage { notch };
+        self.sync(now);
+        // Another display is not something to animate between.
+        self.width.snap();
+        self.height.snap();
     }
 
     pub fn set_settings(&mut self, settings: Settings, now: Instant) {
@@ -182,6 +196,7 @@ impl IslandView {
         let activity = self.activity.value.clamp(0.0, 1.0);
         let presentation = self.model.presentation();
         let frame = scene::Frame {
+            stage: self.stage,
             width: self.width.value,
             height: self.height.value,
             media: self.model.media.as_ref(),
@@ -268,7 +283,7 @@ impl IslandView {
                 s.target.max(s.value)
             }
         };
-        let shape = scene::shape_rect(size(&self.width), size(&self.height));
+        let shape = self.stage.shape((size(&self.width), size(&self.height)));
         Rect::new(
             shape.x - HIT_PADDING,
             shape.y - HIT_PADDING,
@@ -302,16 +317,16 @@ impl IslandView {
                 .is_some_and(|(x, y)| self.hit_region().contains(x, y));
 
         let (mut w, mut h) = match presentation {
-            Presentation::Idle => (58.0, 30.0),
-            Presentation::Compact => (118.0, 30.0),
-            Presentation::Expanded => scene::EXPANDED,
-            Presentation::Alert(_) => (190.0, 30.0),
-            Presentation::NotPlaying => (150.0, 30.0),
+            Presentation::Idle => self.stage.idle(),
+            Presentation::Compact => self.stage.compact(),
+            Presentation::Expanded => self.stage.expanded(),
+            Presentation::Alert(_) => self.stage.alert(),
+            Presentation::NotPlaying => self.stage.note(),
         };
         let was_expanded = self.expanded_since.is_some();
         let (response, damping) = if expanded {
             (0.42, 0.76)
-        } else if was_expanded || self.height.value > 40.0 {
+        } else if was_expanded || self.height.value > self.stage.note().1 + 10.0 {
             (0.38, 0.90)
         } else if hovered || self.is_hover_change(w, h) {
             (0.30, 0.80)
@@ -475,8 +490,8 @@ impl IslandView {
         if self.model.presentation() != Presentation::Expanded {
             return self.hit_region().contains(x, y).then_some(Control::Pill);
         }
-        let card = scene::shape_rect(scene::EXPANDED.0, scene::EXPANDED.1);
-        let (x, y) = (x - card.x, y - card.y);
+        let card = self.stage.card();
+        let (x, y) = (x - card.0, y - card.1);
         let near =
             |center: (f32, f32)| (x - center.0).abs() <= 30.0 && (y - center.1).abs() <= 22.0;
         if near(scene::PREVIOUS) {
@@ -506,7 +521,7 @@ impl IslandView {
         let Some(duration) = self.model.media.as_ref().and_then(|m| m.duration_ms) else {
             return;
         };
-        let left = scene::shape_rect(scene::EXPANDED.0, 0.0).x + scene::PROGRESS_LEFT;
+        let left = self.stage.card().0 + scene::PROGRESS_LEFT;
         let share = (x - left) / (scene::PROGRESS_RIGHT - scene::PROGRESS_LEFT);
         self.model.scrub = Some((f64::from(share.clamp(0.0, 1.0)) * duration as f64) as u64);
     }
@@ -612,7 +627,7 @@ mod tests {
         let now = run(&mut view, now, 2000);
         assert_eq!(view.height.value, 164.0);
 
-        let card = scene::shape_rect(scene::EXPANDED.0, scene::EXPANDED.1);
+        let card = Stage::default().shape(scene::EXPANDED);
         let (x, y) = (card.x + scene::TOGGLE.0, card.y + scene::TOGGLE.1);
         assert_eq!(click(&mut view, x, y, now), Some(MediaCommand::Toggle));
         assert!(!view.model.playing());

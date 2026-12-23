@@ -163,6 +163,10 @@ impl Island for App {
         }
     }
 
+    fn set_notch(&mut self, notch: Option<Notch>, now: Instant) {
+        self.view.set_notch(notch, now);
+    }
+
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.view.draw(canvas, now);
     }
