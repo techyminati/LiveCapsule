@@ -95,6 +95,5 @@ license does not allow shipping SF Pro with other systems. Never below 11 px.
 
 ## Accessibility
 
-- Every control is a real `button` with a label; the scrubber is a `slider` with arrow-key support.
 - Text on black: `#8e8e93` 6.5:1, `#98989d` 7.4:1, both above 4.5:1.
-- The island never takes keyboard focus from the active app, so every command is also in the tray menu.
+- The island never takes keyboard focus from the active app, so every command is also in the tray menu, which screen readers and the keyboard can reach.
