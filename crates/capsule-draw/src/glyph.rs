@@ -24,6 +24,11 @@ pub enum Glyph {
     Speaker { waves: u8, muted: bool },
     /// 18 x 17
     Headphones,
+    /// 14 x 14, a diagonal cross
+    Xmark,
+    /// 16 x 16, the `fraction` (0 to 1) of a countdown that remains, over a
+    /// faint full circle
+    Ring { fraction: f32 },
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -68,6 +73,18 @@ pub fn draw(
         }
         Glyph::Headphones => {
             headphones(canvas, color, ts);
+            return;
+        }
+        Glyph::Xmark => {
+            for x in [-5.6, 5.6] {
+                pb.move_to(x, -5.6);
+                pb.line_to(-x, 5.6);
+            }
+            stroke(canvas, pb, 2.6, color, ts);
+            return;
+        }
+        Glyph::Ring { fraction } => {
+            ring(canvas, fraction, color, ts);
             return;
         }
     }
@@ -217,5 +234,19 @@ fn headphones(canvas: &mut PixmapMut, color: Color, ts: Transform) {
         if let Some(path) = shape::continuous_rect(cup, 1.8) {
             shape::fill(canvas, &path, color, ts);
         }
+    }
+}
+
+fn ring(canvas: &mut PixmapMut, fraction: f32, color: Color, ts: Transform) {
+    let mut faint = color;
+    faint.set_alpha(color.alpha() * 0.28);
+    let mut track = PathBuilder::new();
+    track.push_circle(0.0, 0.0, 6.75);
+    stroke(canvas, track, 2.5, faint, ts);
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let mut left = PathBuilder::new();
+        arc(&mut left, (0.0, 0.0), 6.75, -90.0, 360.0 * fraction);
+        stroke(canvas, left, 2.5, color, ts);
     }
 }

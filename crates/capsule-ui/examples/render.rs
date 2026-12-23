@@ -17,7 +17,7 @@ const NOTCH: Notch = Notch {
     height: 32.0,
 };
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
-     volume muted output unplugged full mic camera";
+     volume muted output unplugged full mic camera timer timercard timerdone timermusic";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -119,6 +119,12 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     };
     match state {
         "idle" => {}
+        "timer" | "timercard" => view.start_timer(Duration::from_secs(300), start),
+        "timerdone" => view.start_timer(Duration::from_millis(100), start),
+        "timermusic" => {
+            view.set_media(Some(track(state)), start);
+            view.start_timer(Duration::from_secs(300), start);
+        }
         "charging" => {
             view.set_power(power(64, false), start);
             view.set_power(power(64, true), start);
@@ -166,7 +172,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     let settled = run(&mut view, 1000);
     if matches!(
         state,
-        "expanded" | "paused" | "expanding" | "longtitle" | "camera"
+        "expanded" | "paused" | "expanding" | "longtitle" | "camera" | "timercard"
     ) {
         click(&mut view, settled);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);

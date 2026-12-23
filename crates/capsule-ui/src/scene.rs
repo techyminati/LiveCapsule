@@ -28,6 +28,14 @@ pub const PROGRESS_RIGHT: f32 = EXPANDED.0 - 58.0;
 pub const PROGRESS_Y: f32 = 92.0;
 pub const TITLE_LEFT: f32 = 82.0;
 pub const TITLE_RIGHT: f32 = 258.0;
+const TIMER_HEIGHT: f32 = 84.0;
+/// The timer card's round buttons.
+pub const PAUSE: (f32, f32) = (39.0, 42.0);
+pub const CANCEL: (f32, f32) = (93.0, 42.0);
+pub const BUTTON_RADIUS: f32 = 22.0;
+/// The circle beside the pill, and the gap between them.
+pub const BUBBLE: f32 = 30.0;
+pub const BUBBLE_GAP: f32 = 6.0;
 
 /// Sizes that depend on the display. Without a camera housing the island floats
 /// just below the bezel. With one, it hides behind it, and grows out of it.
@@ -79,6 +87,26 @@ impl Stage {
         (EXPANDED.0, EXPANDED.1 + self.drop())
     }
 
+    pub fn timer_card(&self) -> (f32, f32) {
+        (EXPANDED.0, TIMER_HEIGHT + self.drop())
+    }
+
+    /// A pill holding only the timer. It widens for a count in hours, and
+    /// beside a housing it needs more than the artwork does for "59:59".
+    pub fn timer(&self, hours: bool) -> (f32, f32) {
+        let extra = if hours { 18.0 } else { 0.0 };
+        match self.notch {
+            None => (self.compact().0 + extra, self.rest()),
+            Some(n) => (n.width + 104.0 + extra, n.height),
+        }
+    }
+
+    /// The circle that is `split` of the way out from the right end of `pill`.
+    pub fn bubble(&self, pill: Rect, split: f32) -> Rect {
+        let x = (pill.x + pill.width - BUBBLE + split).min(WINDOW_WIDTH - BUBBLE - 1.0);
+        Rect::new(x, pill.y + (self.rest() - BUBBLE) / 2.0, BUBBLE, BUBBLE)
+    }
+
     /// How far the card's content moves down to clear the housing.
     fn drop(&self) -> f32 {
         self.notch.map_or(0.0, |n| (n.height - 10.0).max(0.0))
@@ -95,16 +123,16 @@ impl Stage {
         (shape.x, shape.y + self.drop())
     }
 
-    /// 0 for a pill, 1 for the full card.
-    fn grown(&self, height: f32) -> f32 {
+    /// 0 for a pill, 1 for a card `full` tall.
+    fn grown(&self, height: f32, full: f32) -> f32 {
         let pill = self.rest() + 2.0;
-        ((height - pill) / (self.expanded().1 - pill)).clamp(0.0, 1.0)
+        ((height - pill) / (full - pill)).clamp(0.0, 1.0)
     }
 
-    fn radius(&self, (width, height): (f32, f32)) -> f32 {
+    fn radius(&self, (width, height): (f32, f32), full: f32) -> f32 {
         let small = if self.notch.is_some() { 10.0 } else { 16.0 };
         let half = width.min(height) / 2.0;
-        half.min(lerp(small, EXPANDED_RADIUS, self.grown(height)))
+        half.min(lerp(small, EXPANDED_RADIUS, self.grown(height, full)))
     }
 
     /// What is painted: flush with the screen's top edge beside a housing.
@@ -124,6 +152,14 @@ impl Track<'_> {
     fn accent(&self) -> Color {
         self.art.map_or(gray(0x8e), Artwork::accent)
     }
+}
+
+/// What the timer reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Countdown {
+    pub seconds: u64,
+    pub fraction: f32,
+    pub paused: bool,
 }
 
 pub struct Frame<'a> {
@@ -148,6 +184,17 @@ pub struct Frame<'a> {
     pub dot: Color,
     pub dot_alpha: f32,
     pub note_alpha: f32,
+    /// The open card, or the last one, is the timer's.
+    pub timer_card: bool,
+    pub countdown: Countdown,
+    pub timer_alpha: f32,
+    pub timer_card_alpha: f32,
+    /// How far the circle beside the pill has moved out, in points.
+    pub split: f32,
+    /// Opacity of the circle's ring, and of the circle itself without motion.
+    pub bubble_alpha: f32,
+    /// Opacity of "Timer Done" as it pulses.
+    pub pulse: f32,
     pub bars: [f32; 6],
     pub position_ms: u64,
     pub title_scroll: f32,
@@ -167,6 +214,9 @@ pub enum Control {
     Next,
     Progress,
     Pill,
+    Bubble,
+    Pause,
+    Cancel,
 }
 
 pub struct Painter {
@@ -232,6 +282,26 @@ fn fill_rect(canvas: &mut PixmapMut, rect: Rect, radius: f32, color: Color, ts: 
     }
 }
 
+fn orange() -> Color {
+    Color::from_rgba8(0xff, 0x9f, 0x0a, 255)
+}
+
+/// The timer's own circle, drawn first so that it emerges from under the pill.
+fn bubble(canvas: &mut PixmapMut, frame: &Frame<'_>, rect: Rect, ts: Transform) {
+    // Without motion there is no travel to hide it, so it fades instead.
+    let alpha = if frame.blur { 1.0 } else { frame.bubble_alpha };
+    let rim = Rect::new(rect.x - 0.5, rect.y - 0.5, BUBBLE + 1.0, BUBBLE + 1.0);
+    let white = with_alpha(Color::from_rgba8(255, 255, 255, 20), alpha);
+    fill_rect(canvas, rim, BUBBLE / 2.0 + 0.5, white, ts);
+    let black = with_alpha(Color::BLACK, alpha);
+    fill_rect(canvas, rect, BUBBLE / 2.0, black, ts);
+    let ring = Glyph::Ring {
+        fraction: frame.countdown.fraction,
+    };
+    let color = with_alpha(orange(), frame.bubble_alpha);
+    glyph::draw(canvas, ring, rect.center(), 1.0, color, ts);
+}
+
 fn lens(canvas: &mut PixmapMut, x: f32, y: f32, ts: Transform) {
     let center = Point::from_xy(x, y);
     let stops = vec![
@@ -278,14 +348,25 @@ impl Painter {
         let (width, scale) = (canvas.width, canvas.scale);
         let stage = frame.stage;
         let shape = stage.shape((frame.width, frame.height));
-        let radius = stage.radius((frame.width, frame.height));
-        let grown = stage.grown(shape.height);
+        let full = if frame.timer_card {
+            stage.timer_card().1
+        } else {
+            stage.expanded().1
+        };
+        let radius = stage.radius((frame.width, frame.height), full);
+        let grown = stage.grown(shape.height, full);
+        let shown = frame.bubble_alpha > 0.001 || (frame.blur && frame.split > 0.5);
+        let circle = shown.then(|| stage.bubble(shape, frame.split));
         // A pill has no shadow, so only the rows it covers need any work. It
         // redraws for hours while music plays, and this is most of its cost.
         let height = if grown > 0.0 {
             canvas.height
         } else {
-            (((shape.y + shape.height + 1.0) * scale).ceil() as u32).min(canvas.height)
+            let mut bottom = shape.y + shape.height;
+            if let Some(circle) = circle {
+                bottom = bottom.max(circle.y + circle.height);
+            }
+            (((bottom + 1.0) * scale).ceil() as u32).min(canvas.height)
         };
         let rows = width as usize * height as usize * 4;
         let Some(mut target) = canvas
@@ -299,6 +380,9 @@ impl Painter {
         if grown > 0.0 {
             let color = Color::from_rgba8(0, 0, 0, (89.0 * grown) as u8);
             shape::shadow(&mut target, shape, radius, 10.0, 28.0, color, ts);
+        }
+        if let Some(circle) = circle {
+            bubble(&mut target, frame, circle, ts);
         }
         // The key line that keeps the edge visible on dark desktops.
         let outline = stage.outline(shape);
@@ -316,17 +400,21 @@ impl Painter {
         shape::fill(&mut target, &path, Color::BLACK, ts);
         // "Not Playing" is centered right over it.
         // Some alerts have content where the lens sits.
-        let covered = frame.alert_alpha >= 0.5
-            && matches!(
-                frame.alert,
-                Some(
-                    Alert::Volume
-                        | Alert::Output(_)
-                        | Alert::FullyCharged
-                        | Alert::Charging(100)
-                        | Alert::OnBattery(100)
-                )
-            );
+        // From ten minutes up, the digits reach the lens.
+        let long = frame.timer_alpha >= 0.5 && frame.countdown.seconds >= 600;
+        let covered = long
+            || frame.alert_alpha >= 0.5
+                && matches!(
+                    frame.alert,
+                    Some(
+                        Alert::Volume
+                            | Alert::Output(_)
+                            | Alert::FullyCharged
+                            | Alert::Charging(100)
+                            | Alert::OnBattery(100)
+                            | Alert::TimerDone
+                    )
+                );
         if frame.lens && frame.note_alpha < 0.5 && !covered && stage.notch.is_none() {
             let y = shape.y + lerp(15.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
@@ -340,7 +428,10 @@ impl Painter {
         }
         // The travelling artwork stays above content that is still arriving.
         self.card(&mut target, frame, &path, ts);
-        self.shared(&mut target, frame, shape, grown, &path, ts);
+        // The artwork does not travel into the timer's card.
+        let travel = if frame.timer_card { 0.0 } else { grown };
+        self.shared(&mut target, frame, shape, travel, &path, ts);
+        self.timer_card(&mut target, frame, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
         indicator(&mut target, frame, shape, grown, ts);
     }
@@ -460,6 +551,80 @@ impl Painter {
         });
     }
 
+    fn timer_card(
+        &mut self,
+        canvas: &mut PixmapMut,
+        frame: &Frame<'_>,
+        clip: &Path,
+        ts: Transform,
+    ) {
+        let alpha = frame.timer_card_alpha;
+        if alpha <= 0.001 {
+            return;
+        }
+        let (blur, zoom) = arriving(frame, alpha, ts);
+        let (x, y) = frame.stage.card();
+        let inner = ts
+            .pre_translate(WINDOW_WIDTH / 2.0, y)
+            .pre_scale(zoom, zoom)
+            .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+        self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+            let pause = if frame.countdown.paused {
+                Glyph::Play
+            } else {
+                Glyph::Pause
+            };
+            for (control, glyph, size, center, back, tint) in [
+                (
+                    Control::Pause,
+                    pause,
+                    0.55,
+                    PAUSE,
+                    Color::from_rgba8(0x4a, 0x2f, 0x05, 255),
+                    orange(),
+                ),
+                (
+                    Control::Cancel,
+                    Glyph::Xmark,
+                    1.0,
+                    CANCEL,
+                    Color::from_rgba8(0x33, 0x33, 0x36, 255),
+                    Color::WHITE,
+                ),
+            ] {
+                let scale = if frame.pressed == Some(control) {
+                    frame.press
+                } else {
+                    1.0
+                };
+                let at = (x + center.0, y + center.1);
+                let radius = BUTTON_RADIUS * scale;
+                let disc = Rect::new(at.0 - radius, at.1 - radius, 2.0 * radius, 2.0 * radius);
+                fill_rect(layer, disc, radius, back, inner);
+                glyph::draw(layer, glyph, at, size * scale, tint, inner);
+            }
+            let big = Style {
+                tabular: true,
+                ..style(34.0, 400, orange())
+            };
+            let value = clock(frame.countdown.seconds);
+            let start = x + EXPANDED.0 - 22.0 - text.measure(&value, &big);
+            text.draw(layer, &value, &big, start, y + PAUSE.1, None, inner);
+            let small = style(14.5, 600, orange());
+            let label = start - 8.0 - text.measure("Timer", &small);
+            // On the same baseline as the digits.
+            text.draw(
+                layer,
+                "Timer",
+                &small,
+                label,
+                y + PAUSE.1 + 7.0,
+                None,
+                inner,
+            );
+        });
+    }
+
     fn activities(
         &mut self,
         canvas: &mut PixmapMut,
@@ -469,6 +634,26 @@ impl Painter {
         ts: Transform,
     ) {
         let middle = shape.y + shape.height / 2.0;
+        if frame.timer_alpha > 0.001 {
+            let alpha = frame.timer_alpha;
+            let (blur, _) = arriving(frame, alpha, ts);
+            self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+                let ring = Glyph::Ring {
+                    fraction: frame.countdown.fraction,
+                };
+                let at = (shape.x + 18.0, middle);
+                glyph::draw(layer, ring, at, 1.0, orange(), ts);
+                let digits = Style {
+                    tabular: true,
+                    ..style(12.5, 600, orange())
+                };
+                let value = clock(frame.countdown.seconds);
+                // Room for the indicator dot beside it.
+                let end = shape.x + shape.width - 11.0 - 2.0 * frame.dot_alpha;
+                let start = end - text.measure(&value, &digits);
+                text.draw(layer, &value, &digits, start, middle, None, ts);
+            });
+        }
         if let Some(alert) = frame.alert.filter(|_| frame.alert_alpha > 0.001) {
             let settled = frame.stage.shape(frame.alert_size);
             let (blur, zoom) = arriving(frame, frame.alert_alpha, ts);
@@ -476,7 +661,12 @@ impl Painter {
                 .pre_translate(WINDOW_WIDTH / 2.0, middle)
                 .pre_scale(zoom, zoom)
                 .pre_translate(-WINDOW_WIDTH / 2.0, -middle);
-            self.layered(canvas, frame.alert_alpha, blur, clip, ts, |text, layer| {
+            let pulse = match alert {
+                Alert::TimerDone => frame.pulse,
+                _ => 1.0,
+            };
+            let opacity = frame.alert_alpha * pulse;
+            self.layered(canvas, opacity, blur, clip, ts, |text, layer| {
                 alert_content(text, layer, frame, alert, (settled, middle), inner);
             });
         }
@@ -527,6 +717,14 @@ fn alert_content(
         Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE, red),
         Alert::OnBattery(p) => ("On Battery", p, Color::WHITE, Color::WHITE),
         Alert::FullyCharged => ("Fully Charged", 100, green, green),
+        Alert::TimerDone => {
+            let ring = Glyph::Ring { fraction: 1.0 };
+            glyph::draw(canvas, ring, (left + 9.0, middle), 1.0, orange(), ts);
+            let words = label(orange());
+            let start = right - text.measure("Timer Done", &words);
+            text.draw(canvas, "Timer Done", &words, start, middle, None, ts);
+            return;
+        }
         Alert::Volume => {
             let Volume { percent, muted } = frame.volume;
             let waves = match percent {
@@ -749,9 +947,12 @@ mod tests {
         assert_eq!(clock(155), "2:35");
         assert_eq!(clock(3_725), "1:02:05");
         for stage in [Stage::default(), NOTCHED] {
-            assert_eq!(stage.radius(stage.expanded()), EXPANDED_RADIUS);
+            let full = stage.expanded();
+            assert_eq!(stage.radius(full, full.1), EXPANDED_RADIUS);
+            let timer = stage.timer_card();
+            assert_eq!(stage.radius(timer, timer.1), EXPANDED_RADIUS);
         }
-        assert_eq!(Stage::default().radius((118.0, 30.0)), 15.0);
+        assert_eq!(Stage::default().radius((118.0, 30.0), 164.0), 15.0);
     }
 
     const NOTCHED: Stage = Stage {
@@ -773,5 +974,9 @@ mod tests {
         // The card's topmost content starts 17 below its origin.
         assert!(NOTCHED.card().1 + 17.0 > housing.height);
         assert!(NOTCHED.expanded().1 < capsule_core::WINDOW_HEIGHT);
+        // The split circle stays in the window beside the widest compact pill.
+        let circle = NOTCHED.bubble(compact, BUBBLE + BUBBLE_GAP);
+        assert_eq!(circle.x, compact.x + compact.width + BUBBLE_GAP);
+        assert!(circle.x + circle.width < WINDOW_WIDTH);
     }
 }
