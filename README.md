@@ -4,80 +4,98 @@
   Licensed under the CipherOS License 2.0. See the LICENSE file.
 -->
 
+<p align="center"><img src="assets/banner.png" alt="LiveCapsule: a small black island for the top of your laptop screen"></p>
+
 # LiveCapsule
 
-LiveCapsule is a dynamic island for laptops. It is a small black capsule at the top center of the
-screen that shows what is playing. Click it to expand it. It is written in Rust, with no GTK and no
-webview, and it is built for Windows, Linux and macOS.
+LiveCapsule puts a Dynamic Island style pill at the top of your laptop screen. It's inspired by the one on
+the MacBook Pro with the PROLED XDR Display, and it runs on the laptops that didn't get one: Windows,
+Linux and other Macs.
 
-It shows more than music: charging and battery, volume, connected headphones, microphone and camera
-use, and timers. LiveCapsule has been tested on Windows, Linux and macOS.
+Most of the time it just sits there. Play a song and it grows a bit to show the cover. Click it and you
+get the full player. Move your mouse away and it shrinks back.
 
-## Platforms
+## Screenshots
 
-| Platform | Architectures | Media source | Window |
+| | Idle | Playing | Open |
 | --- | --- | --- | --- |
-| Windows 10 1809 and later | x64, arm64 | System media transport controls | Layered window |
-| Linux | x64, arm64 | MPRIS over D-Bus | Layer shell on Wayland, X11 window on X11 |
-| macOS 10.15 and later | Intel and Apple silicon (universal build) | MediaRemote | Borderless panel |
+| Windows | ![Windows, idle](docs/screenshots/windows-x64-idle.png) | ![Windows, playing](docs/screenshots/windows-x64-compact.png) | ![Windows, open](docs/screenshots/windows-x64-expanded.png) |
+| macOS | ![macOS, idle](docs/screenshots/macos-idle.png) | ![macOS, playing](docs/screenshots/macos-compact.png) | ![macOS, open](docs/screenshots/macos-expanded.png) |
+| Debian (X11) | ![Debian (X11), idle](docs/screenshots/debian-x64-idle.png) | ![Debian (X11), playing](docs/screenshots/debian-x64-compact.png) | ![Debian (X11), open](docs/screenshots/debian-x64-expanded.png) |
+| Debian on arm64 | ![Debian on arm64, idle](docs/screenshots/debian-arm64-idle.png) | ![Debian on arm64, playing](docs/screenshots/debian-arm64-compact.png) | ![Debian on arm64, open](docs/screenshots/debian-arm64-expanded.png) |
+| Arch (Wayland) | ![Arch (Wayland), idle](docs/screenshots/arch-x64-idle.png) | ![Arch (Wayland), playing](docs/screenshots/arch-x64-compact.png) | ![Arch (Wayland), open](docs/screenshots/arch-x64-expanded.png) |
 
-On GNOME under Wayland, which has no layer shell, LiveCapsule runs through XWayland.
+These come from the real app running on each system, cropped to the top of the screen.
 
-## Download a build
+## What it shows
 
-Download the file for your system from the Releases page. Every push to `main` also builds all of
-them on GitHub Actions, where they are kept for 14 days.
+- The song you're playing, with its cover, progress, and play, pause and skip buttons. You can drag the
+  progress bar. Any player that shows up in your system's own media controls will work.
+- Your battery when you plug in, unplug, run low or finish charging.
+- The volume while you change it.
+- Headphones and speakers when they connect.
+- An orange dot when something is using the mic, and a green one for the camera.
+- Timers, which you start from the tray menu. If music is playing too, the timer gets its own little
+  circle next to the pill.
 
-See [docs/INSTALL.md](docs/INSTALL.md) for what each file contains and how to install it.
+On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
+it floats just under the top edge of the screen.
 
-## Build from source
+## Get it
 
-You need a stable Rust toolchain.
+Grab the file for your system from the [Releases page](../../releases).
+
+| System | File |
+| --- | --- |
+| Windows 10 (1809) or newer | `windows-x64.zip`, or `windows-arm64.zip` for Arm laptops |
+| macOS 10.15 or newer | `macos-universal.zip`, for both Intel and Apple silicon |
+| Debian, Ubuntu | `amd64.deb` or `arm64.deb` |
+| Arch Linux | `x86_64.pkg.tar.zst` |
+| Any other Linux | `linux-x64.tar.gz` or `linux-arm64.tar.gz` |
+
+I don't pay Apple or Microsoft for a signing certificate, so your computer will complain the first time
+you open it.
+
+- Windows: click More info, then Run anyway.
+- Mac: try to open it once, then allow it in System Settings, under Privacy & Security.
+- Linux: no complaints.
+
+There's more detail in the [install guide](docs/INSTALL.md).
+
+## Build it yourself
+
+It's all Rust. No Electron, no web view, no GTK. You need a stable Rust toolchain, then:
 
 ```sh
 cargo build --release -p livecapsule
 ```
 
-On macOS, also build the media library, which the app looks for beside its binary:
+On a Mac, build the media library too. The app looks for it right next to its own binary:
 
 ```sh
 cargo build --release -p capsule-mediaremote
 ```
 
-The binary is written to `target/release/livecapsule` (`livecapsule.exe` on Windows). Run the tests
-with `cargo test --workspace`.
+You'll find the app in `target/release`. Run the tests with `cargo test --workspace`. If you want to
+know how the pieces fit together, start with the [architecture notes](docs/ARCHITECTURE.md). Sizes,
+colors and motion are written down in the [design notes](docs/DESIGN.md).
 
-## How it behaves
+## Good to know
 
-- The island sits at the top center of the screen and does not block clicks outside its shape.
-- When nothing is playing it stays small. When a media session exists it shows the artwork and a
-  waveform.
-- Click the compact island to expand it. Move the pointer away to collapse it.
-- The tray menu offers play or pause, next, previous, show or hide the island, the lens, open at
-  login, and quit. Timers start there too.
-- On a MacBook Air with a notch the island hides behind it and grows out of it. Everywhere else it
-  floats just below the top edge of the screen.
+- On Linux, a few things lean on tools you probably already have: `curl` for album covers, UPower for
+  the battery, and `pactl` for volume and the mic.
+- GNOME on Wayland doesn't let apps pin themselves to the top of the screen, so there LiveCapsule runs
+  through XWayland.
+- Timers pause while your laptop sleeps, so they end late by that much.
+- On X11 the pill stays on top of fullscreen apps. You can hide it from the tray menu.
 
-## First open
-
-Builds are not signed with a paid certificate, so the system warns the first time you open them.
-
-- **macOS**: the app is ad-hoc signed. Open it with Control-click, then Open, or allow it in
-  System Settings under Privacy & Security. Only do this for a build you downloaded from this
-  project.
-- **Windows**: SmartScreen may say the app is unrecognised. Choose More info, then Run anyway.
-- **Linux**: no warning. The `.deb` package and the Arch package are the easiest way to install.
-
-## Known limits
-
-- Album art on Linux uses `curl`, which must be installed.
-- Battery information on Linux needs UPower, and volume and microphone status need `pactl`.
-- A running timer pauses while the laptop sleeps.
-- The Inter font is included under the SIL Open Font License 1.1. The license text is in every
-  package.
+LiveCapsule is a separate project. Apple didn't make it and has nothing to do with it.
 
 ## License
 
 © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 
 LiveCapsule is licensed under the CipherOS License 2.0. See [LICENSE](LICENSE).
+
+The text in the app is set in Inter, which has its own license, the
+[SIL Open Font License 1.1](assets/Inter-OFL.txt).
