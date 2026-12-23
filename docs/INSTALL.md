@@ -44,7 +44,7 @@ Windows 10 version 1809 or later.
    Terminal first.
 
 LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the island and its
-tray menu. The minimum version is macOS 10.15.
+tray menu. Timers start from the tray menu, under Start Timer. The minimum version is macOS 10.15.
 
 ## Linux, Debian and Ubuntu
 
