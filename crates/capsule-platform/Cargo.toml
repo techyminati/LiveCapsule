@@ -31,3 +31,7 @@ windows = { workspace = true, features = [
   "Win32_System_Power",
   "Win32_System_WinRT",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+capsule-mediaremote = { path = "../capsule-mediaremote" }
+objc2-foundation = "0.3"
