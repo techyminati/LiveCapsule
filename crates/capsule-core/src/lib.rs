@@ -107,6 +107,37 @@ impl Default for Settings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volume {
+    /// 0 to 100.
+    pub percent: u8,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    /// The laptop's own speakers.
+    BuiltIn,
+    /// Anything worn, wired or wireless, when the system can tell.
+    Headphones,
+    /// A speaker, display, dock, or anything unknown.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutput {
+    /// As the system shows it, such as "AirPods Pro".
+    pub name: String,
+    pub kind: OutputKind,
+    pub wireless: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Privacy {
+    pub microphone: bool,
+    pub camera: bool,
+}
+
 /// What a platform backend reports to the shell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlatformEvent {
@@ -114,6 +145,13 @@ pub enum PlatformEvent {
     Media(Option<NowPlaying>),
     /// `None` on machines with no battery.
     Power(Option<PowerState>),
+    /// Volume of the current output. The first one is where things stand, not
+    /// a change. `None` when the output has no volume of its own.
+    Volume(Option<Volume>),
+    /// The current output device. The first one is where things stand.
+    Output(Option<AudioOutput>),
+    /// Whether any app is using the microphone or the camera.
+    Privacy(Privacy),
 }
 
 /// Sends commands to whichever player is currently active.

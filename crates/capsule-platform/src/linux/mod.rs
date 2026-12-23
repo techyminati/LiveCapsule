@@ -3,8 +3,10 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 mod art;
+pub mod audio;
 pub mod media;
 pub mod power;
+pub mod privacy;
 
 use crate::linux_parse::{Props, Val};
 use std::{collections::HashMap, sync::mpsc::Sender, thread, time::Duration};

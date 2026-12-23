@@ -2,5 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
+pub mod audio;
 pub mod media;
 pub mod power;
+pub mod privacy;

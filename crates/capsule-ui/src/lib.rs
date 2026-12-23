@@ -128,6 +128,22 @@ impl IslandView {
         self.sync(now);
     }
 
+    pub fn set_volume(&mut self, _volume: Option<Volume>, _now: Instant) {}
+
+    pub fn set_output(&mut self, _output: Option<AudioOutput>, _now: Instant) {}
+
+    pub fn set_privacy(&mut self, _privacy: Privacy, _now: Instant) {}
+
+    /// Replaces any running timer.
+    pub fn start_timer(&mut self, _length: Duration, _now: Instant) {}
+
+    pub fn cancel_timer(&mut self, _now: Instant) {}
+
+    /// True while a timer runs or is paused.
+    pub fn has_timer(&self) -> bool {
+        false
+    }
+
     /// The camera housing of the display the island is on, if it has one.
     pub fn set_notch(&mut self, notch: Option<Notch>, now: Instant) {
         if self.stage.notch == notch {

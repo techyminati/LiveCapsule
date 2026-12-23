@@ -4,7 +4,7 @@
 
 //! Media-session and battery backends, one module per operating system.
 //!
-//! Each `media::spawn` and `power::spawn` starts its own background thread,
+//! Each `spawn` starts its own background thread,
 //! sends an initial event promptly, then sends only on change. Backends never
 //! panic on missing services: they log and report `None`.
 
@@ -33,5 +33,7 @@ mod windows_convert;
 /// Starts every backend for this platform.
 pub fn spawn(events: Sender<PlatformEvent>) -> Arc<dyn MediaController> {
     os::power::spawn(events.clone());
+    os::audio::spawn(events.clone());
+    os::privacy::spawn(events.clone());
     os::media::spawn(events)
 }

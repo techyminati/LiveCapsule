@@ -14,6 +14,9 @@ pub enum TrayAction {
     PlayPause,
     Next,
     Previous,
+    /// Minutes.
+    StartTimer(u32),
+    CancelTimer,
     ToggleIsland,
     ToggleLens,
     ToggleOpenAtLogin,
@@ -29,6 +32,7 @@ pub struct TrayState {
     pub show_island: bool,
     pub show_lens: bool,
     pub open_at_login: bool,
+    pub has_timer: bool,
 }
 
 /// One line of the menu, top to bottom.
@@ -59,6 +63,8 @@ fn id(action: TrayAction) -> &'static str {
         TrayAction::PlayPause => "play_pause",
         TrayAction::Next => "next",
         TrayAction::Previous => "previous",
+        // Not in the menu yet.
+        TrayAction::StartTimer(_) | TrayAction::CancelTimer => "timer",
         TrayAction::ToggleIsland => "island",
         TrayAction::ToggleLens => "lens",
         TrayAction::ToggleOpenAtLogin => "open_at_login",
@@ -87,7 +93,9 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
         TrayAction::Previous => state.has_media && state.can_previous,
-        TrayAction::ToggleIsland
+        TrayAction::StartTimer(_)
+        | TrayAction::CancelTimer
+        | TrayAction::ToggleIsland
         | TrayAction::ToggleLens
         | TrayAction::ToggleOpenAtLogin
         | TrayAction::Quit => true,
@@ -100,7 +108,12 @@ fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
         TrayAction::ToggleIsland => Some(state.show_island),
         TrayAction::ToggleLens => Some(state.show_lens),
         TrayAction::ToggleOpenAtLogin => Some(state.open_at_login),
-        TrayAction::PlayPause | TrayAction::Next | TrayAction::Previous | TrayAction::Quit => None,
+        TrayAction::PlayPause
+        | TrayAction::Next
+        | TrayAction::Previous
+        | TrayAction::StartTimer(_)
+        | TrayAction::CancelTimer
+        | TrayAction::Quit => None,
     }
 }
 

@@ -18,7 +18,7 @@ use std::sync::{
     mpsc::{channel, Receiver, Sender},
     Arc,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 enum Message {
     Platform(PlatformEvent),
@@ -102,6 +102,9 @@ impl App {
                 self.view.set_media(media, now);
             }
             PlatformEvent::Power(power) => self.view.set_power(power, now),
+            PlatformEvent::Volume(volume) => self.view.set_volume(volume, now),
+            PlatformEvent::Output(output) => self.view.set_output(output, now),
+            PlatformEvent::Privacy(privacy) => self.view.set_privacy(privacy, now),
         }
     }
 
@@ -110,6 +113,11 @@ impl App {
             TrayAction::PlayPause => self.send(MediaCommand::Toggle),
             TrayAction::Next => self.send(MediaCommand::Next),
             TrayAction::Previous => self.send(MediaCommand::Previous),
+            TrayAction::StartTimer(minutes) => {
+                let length = Duration::from_secs(u64::from(minutes) * 60);
+                self.view.start_timer(length, now);
+            }
+            TrayAction::CancelTimer => self.view.cancel_timer(now),
             TrayAction::ToggleIsland => {
                 self.settings.show_island = !self.settings.show_island;
                 self.settings_changed(now);
@@ -127,6 +135,13 @@ impl App {
             TrayAction::Quit => return Flow::Exit,
         }
         Flow::Continue
+    }
+
+    fn update_tray(&mut self) {
+        self.tray_state.has_timer = self.view.has_timer();
+        if let Some(tray) = &mut self.tray {
+            tray.update(self.tray_state);
+        }
     }
 
     fn settings_changed(&mut self, now: Instant) {
@@ -151,9 +166,7 @@ impl Island for App {
                 }
             }
         }
-        if let Some(tray) = &mut self.tray {
-            tray.update(self.tray_state);
-        }
+        self.update_tray();
         Flow::Continue
     }
 
@@ -161,6 +174,8 @@ impl Island for App {
         if let Some(command) = self.view.pointer(event, now) {
             self.send(command);
         }
+        // The card can pause and cancel a timer.
+        self.update_tray();
     }
 
     fn set_notch(&mut self, notch: Option<Notch>, now: Instant) {
