@@ -16,7 +16,8 @@ const NOTCH: Notch = Notch {
     width: 179.0,
     height: 32.0,
 };
-const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle";
+const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
+     volume muted output unplugged full mic camera";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -123,11 +124,50 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
             view.set_power(power(64, true), start);
         }
         "low" => view.set_power(power(20, false), start),
+        "unplugged" => {
+            view.set_power(power(64, true), start);
+            view.set_power(power(64, false), start);
+        }
+        "full" => {
+            view.set_power(power(99, true), start);
+            view.set_power(power(100, true), start);
+        }
+        "volume" | "muted" => {
+            let muted = state == "muted";
+            let volume = |percent, muted| Some(Volume { percent, muted });
+            view.set_volume(volume(40, false), start);
+            view.set_volume(volume(62, muted), start);
+        }
+        "output" => {
+            let output = |name: &str, kind, wireless| {
+                Some(AudioOutput {
+                    name: name.into(),
+                    kind,
+                    wireless,
+                })
+            };
+            view.set_output(
+                output("MacBook Speakers", OutputKind::BuiltIn, false),
+                start,
+            );
+            view.set_output(output("AirPods Pro", OutputKind::Headphones, true), start);
+        }
+        "mic" | "camera" => {
+            view.set_media(Some(track(state)), start);
+            let privacy = Privacy {
+                microphone: state == "mic",
+                camera: state == "camera",
+            };
+            view.set_privacy(privacy, start);
+        }
         "empty" => click(&mut view, start),
         _ => view.set_media(Some(track(state)), start),
     }
-    let settled = run(&mut view, 1200);
-    if !matches!(state, "idle" | "compact" | "charging" | "low" | "empty") {
+    let settled = run(&mut view, 1000);
+    if matches!(
+        state,
+        "expanded" | "paused" | "expanding" | "longtitle" | "camera"
+    ) {
         click(&mut view, settled);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);
         run(&mut view, if state == "expanding" { 128 } else { 900 });

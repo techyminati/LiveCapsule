@@ -4,10 +4,16 @@
 
 //! What the island should be showing, with every timer. No drawing here.
 
-use capsule_core::{MediaCommand, NowPlaying, PowerState};
+use capsule_core::{
+    AudioOutput, MediaCommand, NowPlaying, OutputKind, PowerState, Privacy, Volume,
+};
 use std::time::{Duration, Instant};
 
 pub const ALERT: Duration = Duration::from_millis(2600);
+pub const VOLUME: Duration = Duration::from_millis(1400);
+pub const UNPLUGGED: Duration = Duration::from_millis(2200);
+/// A new output brings its own volume level, which nobody asked to see.
+pub const OUTPUT_SETTLE: Duration = Duration::from_millis(800);
 pub const NOT_PLAYING: Duration = Duration::from_millis(1600);
 pub const LEAVE: Duration = Duration::from_millis(450);
 /// Players often drop their session for a moment between tracks.
@@ -18,6 +24,22 @@ const LOW: [u8; 2] = [20, 10];
 pub enum Alert {
     Charging(u8),
     LowBattery(u8),
+    OnBattery(u8),
+    FullyCharged,
+    /// The level is read from [`Model::volume`], so that changes move the bar
+    /// without starting a new alert.
+    Volume,
+    Output(OutputKind),
+}
+
+impl Alert {
+    /// An alert gives way only to one that ranks at least as high.
+    fn rank(self) -> u8 {
+        match self {
+            Alert::LowBattery(_) => 1,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +63,13 @@ pub struct Model {
     leave_at: Option<Instant>,
     power: Option<PowerState>,
     low_fired: [bool; 2],
+    full_fired: bool,
+    /// The last level and output heard of; a gap in between changes nothing.
+    pub volume: Option<Volume>,
+    pub output: Option<AudioOutput>,
+    output_seen: bool,
+    settle_until: Option<Instant>,
+    pub privacy: Privacy,
     pub scrub: Option<u64>,
 }
 
@@ -125,17 +154,28 @@ impl Model {
                 *fired = false;
             }
         }
+        let was_plugged = previous.map(|p| p.plugged_in);
         if power.plugged_in {
-            if previous.is_some_and(|p| !p.plugged_in) {
-                self.alert = Some((Alert::Charging(power.percent), now + ALERT));
-            } else if matches!(self.alert, Some((Alert::LowBattery(_), _))) {
-                self.alert = None;
+            let full = power.percent >= 100;
+            if was_plugged == Some(false) {
+                // Plugging in answers a low battery, whatever its rank.
+                self.dismiss(|a| matches!(a, Alert::LowBattery(_)));
+                self.raise(Alert::Charging(power.percent), now, ALERT);
+                // Charging already says so; "Fully Charged" would repeat it.
+                self.full_fired = full;
+            } else {
+                self.dismiss(|a| matches!(a, Alert::LowBattery(_) | Alert::OnBattery(_)));
+                if full && !self.full_fired {
+                    self.full_fired = true;
+                    if previous.is_some_and(|p| p.percent < 100) {
+                        self.raise(Alert::FullyCharged, now, ALERT);
+                    }
+                }
             }
             return;
         }
-        if matches!(self.alert, Some((Alert::Charging(_), _))) {
-            self.alert = None;
-        }
+        self.full_fired = false;
+        self.dismiss(|a| matches!(a, Alert::Charging(_) | Alert::FullyCharged));
         let mut crossed = false;
         for (fired, level) in self.low_fired.iter_mut().zip(LOW) {
             if power.percent <= level && !*fired {
@@ -144,8 +184,54 @@ impl Model {
             }
         }
         if crossed {
-            self.alert = Some((Alert::LowBattery(power.percent), now + ALERT));
+            self.raise(Alert::LowBattery(power.percent), now, ALERT);
+        } else if was_plugged == Some(true) {
+            self.raise(Alert::OnBattery(power.percent), now, UNPLUGGED);
         }
+    }
+
+    pub fn set_volume(&mut self, volume: Option<Volume>, now: Instant) {
+        let Some(volume) = volume else { return };
+        let previous = self.volume.replace(volume);
+        let settling = self.settle_until.is_some_and(|t| now < t);
+        if previous.is_some_and(|p| p != volume) && !settling {
+            self.raise(Alert::Volume, now, VOLUME);
+        }
+    }
+
+    pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
+        let first = !std::mem::replace(&mut self.output_seen, true);
+        let Some(output) = output else { return };
+        if self.output.as_ref() == Some(&output) {
+            return;
+        }
+        let kind = output.kind;
+        let worth_saying = kind == OutputKind::Headphones || output.wireless;
+        self.output = Some(output);
+        if first {
+            return;
+        }
+        self.settle_until = Some(now + OUTPUT_SETTLE);
+        self.dismiss(|a| matches!(a, Alert::Volume | Alert::Output(_)));
+        if worth_saying && kind != OutputKind::BuiltIn {
+            self.raise(Alert::Output(kind), now, ALERT);
+        }
+    }
+
+    fn raise(&mut self, alert: Alert, now: Instant, length: Duration) {
+        if self.alert.is_none_or(|(a, _)| alert.rank() >= a.rank()) {
+            self.alert = Some((alert, now + length));
+        }
+    }
+
+    fn dismiss(&mut self, which: impl Fn(Alert) -> bool) {
+        if self.alert.is_some_and(|(a, _)| which(a)) {
+            self.alert = None;
+        }
+    }
+
+    pub fn set_privacy(&mut self, privacy: Privacy) {
+        self.privacy = privacy;
     }
 
     /// A click on the pill itself.
@@ -254,6 +340,103 @@ pub(crate) mod tests {
             model.tick(now + ALERT);
         }
         assert_eq!(shown, [20, 10]);
+    }
+
+    fn volume(percent: u8) -> Option<Volume> {
+        Some(Volume {
+            percent,
+            muted: false,
+        })
+    }
+
+    fn output(name: &str, kind: OutputKind) -> Option<AudioOutput> {
+        Some(AudioOutput {
+            name: name.into(),
+            kind,
+            wireless: kind != OutputKind::BuiltIn,
+        })
+    }
+
+    #[test]
+    fn first_readings_are_only_recorded() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_output(output("AirPods Pro", OutputKind::Headphones), now);
+        model.set_privacy(Privacy {
+            microphone: true,
+            camera: false,
+        });
+        model.set_power(power(100, true), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+        model.set_volume(volume(40), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn volume_changes_extend_one_alert() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_volume(volume(46), now);
+        model.set_volume(volume(52), now + ms(1000));
+        model.tick(now + ms(1000) + VOLUME - ms(1));
+        assert_eq!(model.presentation(), Presentation::Alert(Alert::Volume));
+        model.tick(now + ms(1000) + VOLUME);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn a_new_output_is_announced_without_its_volume() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_output(output("Speakers", OutputKind::BuiltIn), now);
+        model.set_output(output("AirPods Pro", OutputKind::Headphones), now);
+        model.set_volume(volume(70), now + ms(100));
+        let headphones = Presentation::Alert(Alert::Output(OutputKind::Headphones));
+        assert_eq!(model.presentation(), headphones);
+        model.set_output(output("Speakers", OutputKind::BuiltIn), now + ms(200));
+        model.set_volume(volume(40), now + ms(300));
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn low_battery_outranks_the_volume_keys() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_power(power(21, false), now);
+        model.set_power(power(20, false), now);
+        model.set_volume(volume(46), now);
+        let low = Presentation::Alert(Alert::LowBattery(20));
+        assert_eq!(model.presentation(), low);
+        model.set_power(power(20, true), now);
+        let charging = Presentation::Alert(Alert::Charging(20));
+        assert_eq!(model.presentation(), charging);
+        model.set_volume(volume(52), now);
+        assert_eq!(model.presentation(), Presentation::Alert(Alert::Volume));
+    }
+
+    #[test]
+    fn unplugged_and_fully_charged() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_power(power(99, true), now);
+        model.set_power(power(100, true), now);
+        assert_eq!(
+            model.presentation(),
+            Presentation::Alert(Alert::FullyCharged)
+        );
+        model.tick(now + ALERT);
+        model.set_power(power(99, true), now);
+        model.set_power(power(100, true), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+        model.set_power(power(100, false), now);
+        let unplugged = Presentation::Alert(Alert::OnBattery(100));
+        assert_eq!(model.presentation(), unplugged);
+        model.tick(now + UNPLUGGED);
+        assert_eq!(model.presentation(), Presentation::Idle);
     }
 
     #[test]

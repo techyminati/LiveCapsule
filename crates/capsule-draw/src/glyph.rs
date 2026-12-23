@@ -4,7 +4,7 @@
 
 use crate::{shape, Color, PixmapMut, Transform};
 use capsule_core::Rect;
-use tiny_skia::PathBuilder;
+use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Stroke};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Glyph {
@@ -20,6 +20,10 @@ pub enum Glyph {
     MusicNote,
     /// 25 x 12, filled to `percent` (0 to 100)
     Battery { percent: u8 },
+    /// 18 x 16, with up to three sound waves, struck through when muted
+    Speaker { waves: u8, muted: bool },
+    /// 18 x 17
+    Headphones,
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -56,6 +60,14 @@ pub fn draw(
         Glyph::MusicNote => note(&mut pb),
         Glyph::Battery { percent } => {
             battery(canvas, percent, color, ts);
+            return;
+        }
+        Glyph::Speaker { waves, muted } => {
+            speaker(canvas, waves, muted, color, ts);
+            return;
+        }
+        Glyph::Headphones => {
+            headphones(canvas, color, ts);
             return;
         }
     }
@@ -127,5 +139,83 @@ fn battery(canvas: &mut PixmapMut, percent: u8, color: Color, ts: Transform) {
     let inner = Rect::new(-10.5, -4.0, 18.0 * level, 8.0);
     if let Some(path) = shape::continuous_rect(inner, 1.8) {
         shape::fill(canvas, &path, color, ts);
+    }
+}
+
+fn stroke(canvas: &mut PixmapMut, pb: PathBuilder, width: f32, color: Color, ts: Transform) {
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = Stroke {
+        width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    if let Some(path) = pb.finish() {
+        canvas.stroke_path(&path, &paint, &stroke, ts, None);
+    }
+}
+
+/// Part of a circle, clockwise in degrees from three o'clock. Short chords
+/// are indistinguishable from a curve at glyph sizes.
+fn arc(pb: &mut PathBuilder, (x, y): (f32, f32), radius: f32, from: f32, sweep: f32) {
+    let steps = (sweep.abs() / 6.0).ceil().max(1.0) as u32;
+    for i in 0..=steps {
+        let (sin, cos) = (from + sweep * i as f32 / steps as f32)
+            .to_radians()
+            .sin_cos();
+        let point = (x + radius * cos, y + radius * sin);
+        if i == 0 {
+            pb.move_to(point.0, point.1);
+        } else {
+            pb.line_to(point.0, point.1);
+        }
+    }
+}
+
+/// The body stays put while waves come and go.
+fn speaker(canvas: &mut PixmapMut, waves: u8, muted: bool, color: Color, ts: Transform) {
+    let mut body = PathBuilder::new();
+    body.move_to(-8.4, -2.8);
+    body.line_to(-5.6, -2.8);
+    body.line_to(-1.6, -6.6);
+    body.line_to(-1.6, 6.6);
+    body.line_to(-5.6, 2.8);
+    body.line_to(-8.4, 2.8);
+    body.close();
+    if let Some(path) = body.clone().finish() {
+        shape::fill(canvas, &path, color, ts);
+    }
+    // Stroking the outline rounds its corners.
+    stroke(canvas, body, 1.4, color, ts);
+    if muted {
+        let line = |canvas: &mut PixmapMut, width, color| {
+            let mut pb = PathBuilder::new();
+            pb.move_to(-8.0, -7.4);
+            pb.line_to(3.6, 7.4);
+            stroke(canvas, pb, width, color, ts);
+        };
+        // The gap that separates the slash from the speaker, on a black island.
+        line(canvas, 4.2, Color::BLACK);
+        line(canvas, 1.7, color);
+        return;
+    }
+    for radius in [3.4, 6.4, 9.4].into_iter().take(usize::from(waves)) {
+        let mut pb = PathBuilder::new();
+        arc(&mut pb, (-1.4, 0.0), radius, -44.0, 88.0);
+        stroke(canvas, pb, 1.5, color, ts);
+    }
+}
+
+fn headphones(canvas: &mut PixmapMut, color: Color, ts: Transform) {
+    let mut band = PathBuilder::new();
+    arc(&mut band, (0.0, 0.4), 7.8, 160.0, 220.0);
+    stroke(canvas, band, 1.7, color, ts);
+    for x in [-8.6, 4.2] {
+        let cup = Rect::new(x, 0.6, 4.4, 7.8);
+        if let Some(path) = shape::continuous_rect(cup, 1.8) {
+            shape::fill(canvas, &path, color, ts);
+        }
     }
 }

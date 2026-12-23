@@ -10,7 +10,7 @@ mod spring;
 mod tween;
 
 use capsule_core::*;
-use capsule_draw::artwork::Artwork;
+use capsule_draw::{artwork::Artwork, Color};
 use model::{Alert, Model, Presentation};
 use scene::{Control, Painter, Stage};
 use spring::Spring;
@@ -58,6 +58,9 @@ pub struct IslandView {
     press: Spring,
     bar: Spring,
     activity: Spring,
+    /// The volume bar, in percent: a spring's rest threshold is too coarse for
+    /// a fraction.
+    level: Spring,
     /// When the springs were last advanced.
     stepped: Instant,
     born: Instant,
@@ -66,11 +69,14 @@ pub struct IslandView {
     card_alpha: Tween,
     alert_alpha: Tween,
     note_alpha: Tween,
+    dot_alpha: Tween,
     swap: Tween,
 
     shown: Shown,
     previous: Option<Shown>,
     alert: Option<Alert>,
+    /// The indicator's last color, kept while it fades out.
+    dot: Color,
     pointer: Option<(f32, f32)>,
     pressed: Option<Control>,
     expanded_since: Option<Instant>,
@@ -91,16 +97,19 @@ impl IslandView {
             press: Spring::new(1.0),
             bar: Spring::new(0.0),
             activity: Spring::new(0.0),
+            level: Spring::new(0.0),
             stepped: now,
             born: now,
             media_alpha: hidden,
             card_alpha: hidden,
             alert_alpha: hidden,
             note_alpha: hidden,
+            dot_alpha: hidden,
             swap: Tween::new(1.0, now),
             shown: Shown::default(),
             previous: None,
             alert: None,
+            dot: Color::TRANSPARENT,
             pointer: None,
             pressed: None,
             expanded_since: None,
@@ -128,11 +137,28 @@ impl IslandView {
         self.sync(now);
     }
 
-    pub fn set_volume(&mut self, _volume: Option<Volume>, _now: Instant) {}
+    pub fn set_volume(&mut self, volume: Option<Volume>, now: Instant) {
+        self.step(now);
+        let showing = self.alert_alpha.value(now) > 0.0 && self.alert == Some(Alert::Volume);
+        // A bar that is arriving starts where the level was.
+        if let Some(old) = self.model.volume.filter(|_| !showing) {
+            self.level = Spring::new(f32::from(old.percent));
+        }
+        self.model.set_volume(volume, now);
+        self.sync(now);
+    }
 
-    pub fn set_output(&mut self, _output: Option<AudioOutput>, _now: Instant) {}
+    pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
+        self.step(now);
+        self.model.set_output(output, now);
+        self.sync(now);
+    }
 
-    pub fn set_privacy(&mut self, _privacy: Privacy, _now: Instant) {}
+    pub fn set_privacy(&mut self, privacy: Privacy, now: Instant) {
+        self.step(now);
+        self.model.set_privacy(privacy);
+        self.sync(now);
+    }
 
     /// Replaces any running timer.
     pub fn start_timer(&mut self, _length: Duration, _now: Instant) {}
@@ -211,6 +237,7 @@ impl IslandView {
         let time = now.saturating_duration_since(self.born).as_secs_f32();
         let activity = self.activity.value.clamp(0.0, 1.0);
         let presentation = self.model.presentation();
+        let alert_size = self.alert_size();
         let frame = scene::Frame {
             stage: self.stage,
             width: self.width.value,
@@ -223,6 +250,15 @@ impl IslandView {
             card_alpha: self.card_alpha.value(now),
             alert: self.alert,
             alert_alpha: self.alert_alpha.value(now),
+            alert_size,
+            volume: self.model.volume.unwrap_or(Volume {
+                percent: 0,
+                muted: false,
+            }),
+            level: self.level.value,
+            output_name: self.model.output.as_ref().map_or("", |o| &o.name),
+            dot: self.dot,
+            dot_alpha: self.dot_alpha.value(now),
             note_alpha: self.note_alpha.value(now),
             bars: bars(time, activity),
             position_ms: self.model.position(now_ms()),
@@ -247,12 +283,14 @@ impl IslandView {
             &self.press,
             &self.bar,
             &self.activity,
+            &self.level,
         ];
         let tweens = [
             &self.media_alpha,
             &self.card_alpha,
             &self.alert_alpha,
             &self.note_alpha,
+            &self.dot_alpha,
             &self.swap,
         ];
         if springs.iter().any(|s| !s.settled()) || tweens.iter().any(|t| !t.done(now)) {
@@ -317,6 +355,7 @@ impl IslandView {
             &mut self.press,
             &mut self.bar,
             &mut self.activity,
+            &mut self.level,
         ] {
             spring.advance(seconds);
         }
@@ -326,6 +365,9 @@ impl IslandView {
     /// Points every animation at what the model now says.
     fn sync(&mut self, now: Instant) {
         let presentation = self.model.presentation();
+        let visible = matches!(presentation, Presentation::Compact | Presentation::Expanded);
+        // First, so that the alert is known when the pill is sized for it.
+        self.fade(now, visible);
         let expanded = presentation == Presentation::Expanded;
         let hovered = !expanded
             && self
@@ -336,7 +378,7 @@ impl IslandView {
             Presentation::Idle => self.stage.idle(),
             Presentation::Compact => self.stage.compact(),
             Presentation::Expanded => self.stage.expanded(),
-            Presentation::Alert(_) => self.stage.alert(),
+            Presentation::Alert(_) => self.alert_size(),
             Presentation::NotPlaying => self.stage.note(),
         };
         let was_expanded = self.expanded_since.is_some();
@@ -365,6 +407,9 @@ impl IslandView {
             self.pressed,
             Some(Control::Previous | Control::Toggle | Control::Next)
         );
+        if let Some(volume) = self.model.volume {
+            self.level.retarget(f32::from(volume.percent), 0.2, 1.0);
+        }
         self.press
             .retarget(if pressing { 0.88 } else { 1.0 }, 0.2, 0.8);
         let on_bar = expanded
@@ -384,13 +429,11 @@ impl IslandView {
                 &mut self.press,
                 &mut self.bar,
                 &mut self.activity,
+                &mut self.level,
             ] {
                 spring.snap();
             }
         }
-
-        let visible = expanded || presentation == Presentation::Compact;
-        self.fade(now, visible);
 
         if expanded && !was_expanded {
             self.expanded_since = Some(now);
@@ -421,6 +464,10 @@ impl IslandView {
             60,
         );
         if let Presentation::Alert(alert) = presentation {
+            // Different news fades in afresh; the same news just updates.
+            if self.alert != Some(alert) {
+                self.alert_alpha = Tween::new(0.0, now);
+            }
             self.alert = Some(alert);
         }
         aim(
@@ -433,6 +480,26 @@ impl IslandView {
             presentation == Presentation::NotPlaying,
             60,
         );
+        let Privacy { microphone, camera } = self.model.privacy;
+        // The camera wins, as on iPhone.
+        if camera {
+            self.dot = Color::from_rgba8(0x30, 0xd1, 0x58, 255);
+        } else if microphone {
+            self.dot = Color::from_rgba8(0xff, 0x9f, 0x0a, 255);
+        }
+        aim(&mut self.dot_alpha, camera || microphone, 0);
+    }
+
+    /// Where the alert on screen settles.
+    fn alert_size(&mut self) -> (f32, f32) {
+        match (self.alert, &self.model.output) {
+            (Some(Alert::Output(_)), Some(output)) => {
+                let style = scene::alert_style(Color::WHITE);
+                let width = self.painter.measure(&output.name, &style);
+                self.stage.output_alert(width)
+            }
+            _ => self.stage.alert(),
+        }
     }
 
     fn is_hover_change(&self, width: f32, height: f32) -> bool {
@@ -674,6 +741,66 @@ mod tests {
         assert!(view.hit_region().width > 126.0);
         run(&mut view, now, 2000);
         assert_eq!(view.hit_region().width, 126.0);
+    }
+
+    const NOTCH: Notch = Notch {
+        width: 179.0,
+        height: 32.0,
+    };
+
+    /// True when nothing but black or nothing at all is where the camera is.
+    fn housing_is_clear(view: &mut IslandView, now: Instant) -> bool {
+        let mut pixels = vec![0; 420 * 240 * 4];
+        let mut canvas = Canvas {
+            width: 420,
+            height: 240,
+            scale: 1.0,
+            pixels: &mut pixels,
+        };
+        view.draw(&mut canvas, now);
+        let left = ((WINDOW_WIDTH - NOTCH.width) / 2.0).ceil() as usize;
+        let right = ((WINDOW_WIDTH + NOTCH.width) / 2.0) as usize;
+        (0..NOTCH.height as usize).all(|y| {
+            (left..right).all(|x| {
+                let at = (y * 420 + x) * 4;
+                pixels[at..at + 3] == [0, 0, 0]
+            })
+        })
+    }
+
+    #[test]
+    fn alerts_and_the_dot_leave_the_housing_clear() {
+        let mut now = Instant::now();
+        let mut view = view(now);
+        view.set_notch(Some(NOTCH), now);
+        view.set_privacy(
+            Privacy {
+                microphone: true,
+                camera: false,
+            },
+            now,
+        );
+        let volume = |percent| {
+            Some(Volume {
+                percent,
+                muted: false,
+            })
+        };
+        view.set_volume(volume(10), now);
+        view.set_volume(volume(100), now);
+        now = run(&mut view, now, 600);
+        assert!(housing_is_clear(&mut view, now));
+        let output = |kind| {
+            Some(AudioOutput {
+                name: "A very long name for a pair of headphones".into(),
+                kind,
+                wireless: true,
+            })
+        };
+        view.set_output(output(OutputKind::Other), now);
+        view.set_output(output(OutputKind::Headphones), now);
+        now = run(&mut view, now, 600);
+        assert!(housing_is_clear(&mut view, now));
     }
 
     #[test]

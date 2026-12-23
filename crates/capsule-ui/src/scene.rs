@@ -5,7 +5,7 @@
 //! Layout and drawing. Takes a finished description of one frame.
 
 use crate::model::Alert;
-use capsule_core::{Canvas, Notch, NowPlaying, Rect, WINDOW_WIDTH};
+use capsule_core::{Canvas, Notch, NowPlaying, OutputKind, Rect, Volume, WINDOW_WIDTH};
 use capsule_draw::{
     artwork::Artwork,
     glyph::{self, Glyph},
@@ -58,6 +58,16 @@ impl Stage {
         self.notch.map_or((190.0, 30.0), |n| {
             ((n.width + 200.0).min(WINDOW_WIDTH - 12.0), n.height)
         })
+    }
+
+    /// The alert for a connected output. A floating pill widens a little for
+    /// the device's name; one beside a housing has no more room to give.
+    pub fn output_alert(&self, name_width: f32) -> (f32, f32) {
+        let (width, height) = self.alert();
+        match self.notch {
+            Some(_) => (width, height),
+            None => ((name_width + 134.0).clamp(width, 250.0), height),
+        }
     }
 
     pub fn note(&self) -> (f32, f32) {
@@ -129,6 +139,14 @@ pub struct Frame<'a> {
     pub card_alpha: f32,
     pub alert: Option<Alert>,
     pub alert_alpha: f32,
+    /// The alert's settled size, where its content is laid out.
+    pub alert_size: (f32, f32),
+    pub volume: Volume,
+    /// The volume bar's animated value, 0 to 100.
+    pub level: f32,
+    pub output_name: &'a str,
+    pub dot: Color,
+    pub dot_alpha: f32,
     pub note_alpha: f32,
     pub bars: [f32; 6],
     pub position_ms: u64,
@@ -173,6 +191,10 @@ fn style(size: f32, weight: u16, color: Color) -> Style {
         tracking: 0.0,
         tabular: false,
     }
+}
+
+pub fn alert_style(color: Color) -> Style {
+    style(12.5, 600, color)
 }
 
 pub fn title_style() -> Style {
@@ -293,7 +315,19 @@ impl Painter {
         };
         shape::fill(&mut target, &path, Color::BLACK, ts);
         // "Not Playing" is centered right over it.
-        if frame.lens && frame.note_alpha < 0.5 && stage.notch.is_none() {
+        // Some alerts have content where the lens sits.
+        let covered = frame.alert_alpha >= 0.5
+            && matches!(
+                frame.alert,
+                Some(
+                    Alert::Volume
+                        | Alert::Output(_)
+                        | Alert::FullyCharged
+                        | Alert::Charging(100)
+                        | Alert::OnBattery(100)
+                )
+            );
+        if frame.lens && frame.note_alpha < 0.5 && !covered && stage.notch.is_none() {
             let y = shape.y + lerp(15.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
         }
@@ -308,6 +342,7 @@ impl Painter {
         self.card(&mut target, frame, &path, ts);
         self.shared(&mut target, frame, shape, grown, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
+        indicator(&mut target, frame, shape, grown, ts);
     }
 
     /// Draws into the scratch layer, then composites it clipped to the island.
@@ -347,8 +382,10 @@ impl Painter {
             Rect::new(shape.x + 17.0, shape.y + drop + 17.0, 54.0, 54.0),
             grown,
         );
+        // Room for the indicator dot beside it.
+        let aside = 3.0 * frame.dot_alpha;
         let wave = lerp_rect(
-            Rect::new(right - 25.5, middle - 6.0, 15.0, 12.0),
+            Rect::new(right - 25.5 - aside, middle - 6.0, 15.0, 12.0),
             Rect::new(shape.x + 269.0, shape.y + drop + 38.0, 18.0, 12.0),
             grown,
         );
@@ -433,26 +470,14 @@ impl Painter {
     ) {
         let middle = shape.y + shape.height / 2.0;
         if let Some(alert) = frame.alert.filter(|_| frame.alert_alpha > 0.001) {
-            let (label, percent, color) = match alert {
-                Alert::Charging(p) => ("Charging", p, Color::from_rgba8(0x30, 0xd1, 0x58, 255)),
-                Alert::LowBattery(p) => {
-                    ("Low Battery", p, Color::from_rgba8(0xff, 0x45, 0x3a, 255))
-                }
-            };
-            let settled = frame.stage.shape(frame.stage.alert());
-            let left = settled.x;
-            self.layered(canvas, frame.alert_alpha, 0.0, clip, ts, |text, layer| {
-                let white = style(12.5, 600, Color::WHITE);
-                text.draw(layer, label, &white, left + 14.0, middle, None, ts);
-                let center = (left + settled.width - 14.0 - 12.5, middle);
-                glyph::draw(layer, Glyph::Battery { percent }, center, 1.0, color, ts);
-                let value = format!("{percent}%");
-                let tinted = Style {
-                    tabular: true,
-                    ..style(12.5, 600, color)
-                };
-                let x = center.0 - 12.5 - 6.0 - text.measure(&value, &tinted);
-                text.draw(layer, &value, &tinted, x, middle, None, ts);
+            let settled = frame.stage.shape(frame.alert_size);
+            let (blur, zoom) = arriving(frame, frame.alert_alpha, ts);
+            let inner = ts
+                .pre_translate(WINDOW_WIDTH / 2.0, middle)
+                .pre_scale(zoom, zoom)
+                .pre_translate(-WINDOW_WIDTH / 2.0, -middle);
+            self.layered(canvas, frame.alert_alpha, blur, clip, ts, |text, layer| {
+                alert_content(text, layer, frame, alert, (settled, middle), inner);
             });
         }
         if frame.note_alpha > 0.001 {
@@ -470,6 +495,136 @@ impl Painter {
                     ts,
                 );
             });
+        }
+    }
+}
+
+/// Blur in physical pixels and scale for content that is `alpha` of the way in.
+fn arriving(frame: &Frame<'_>, alpha: f32, ts: Transform) -> (f32, f32) {
+    if frame.blur {
+        (6.0 * (1.0 - alpha) * ts.sx, 0.92 + 0.08 * alpha)
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+const PADDING: f32 = 14.0;
+
+fn alert_content(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    alert: Alert,
+    (pill, middle): (Rect, f32),
+    ts: Transform,
+) {
+    let (left, right) = (pill.x + PADDING, pill.x + pill.width - PADDING);
+    let green = Color::from_rgba8(0x30, 0xd1, 0x58, 255);
+    let red = Color::from_rgba8(0xff, 0x45, 0x3a, 255);
+    let label = alert_style;
+    let (words, percent, words_color, color) = match alert {
+        Alert::Charging(p) => ("Charging", p, Color::WHITE, green),
+        Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE, red),
+        Alert::OnBattery(p) => ("On Battery", p, Color::WHITE, Color::WHITE),
+        Alert::FullyCharged => ("Fully Charged", 100, green, green),
+        Alert::Volume => {
+            let Volume { percent, muted } = frame.volume;
+            let waves = match percent {
+                0 => 0,
+                1..=33 => 1,
+                34..=66 => 2,
+                _ => 3,
+            };
+            let icon = Glyph::Speaker { waves, muted };
+            glyph::draw(canvas, icon, (left + 9.0, middle), 1.0, Color::WHITE, ts);
+            // Beside a housing there is less than the full length.
+            let room = frame.stage.notch.map_or(90.0, |n| {
+                ((pill.width - n.width) / 2.0 - PADDING - 6.0).clamp(0.0, 90.0)
+            });
+            let bar = Rect::new(right - room, middle - 2.75, room, 5.5);
+            fill_rect(canvas, bar, 2.75, Color::from_rgba8(255, 255, 255, 31), ts);
+            let width = bar.width * (frame.level / 100.0).clamp(0.0, 1.0);
+            if width > 0.5 {
+                let fill = Rect::new(bar.x, bar.y, width.max(bar.height), bar.height);
+                let color = if muted { gray(0x8e) } else { Color::WHITE };
+                fill_rect(canvas, fill, 2.75, color, ts);
+            }
+            return;
+        }
+        Alert::Output(kind) => {
+            let icon = if kind == OutputKind::Headphones {
+                Glyph::Headphones
+            } else {
+                Glyph::Speaker {
+                    waves: 3,
+                    muted: false,
+                }
+            };
+            glyph::draw(canvas, icon, (left + 9.0, middle), 1.0, Color::WHITE, ts);
+            let quiet = style(12.5, 400, gray(0x8e));
+            let connected = right - text.measure("Connected", &quiet);
+            text.draw(canvas, "Connected", &quiet, connected, middle, None, ts);
+            let white = label(Color::WHITE);
+            let start = left + 18.0 + 8.0;
+            let limit = match frame.stage.notch {
+                Some(n) => (WINDOW_WIDTH - n.width) / 2.0 - 6.0,
+                None => connected - 8.0,
+            };
+            let long = text.measure(frame.output_name, &white) > limit - start;
+            // Beside a housing a cut-off name says less than none.
+            if !(long && frame.stage.notch.is_some()) {
+                let clip = Clip {
+                    left: start,
+                    right: limit,
+                    fade_left: 0.0,
+                    fade_right: if long { 16.0 } else { 0.0 },
+                };
+                text.draw(
+                    canvas,
+                    frame.output_name,
+                    &white,
+                    start,
+                    middle,
+                    Some(clip),
+                    ts,
+                );
+            }
+            return;
+        }
+    };
+    text.draw(canvas, words, &label(words_color), left, middle, None, ts);
+    let center = (right - 12.5, middle);
+    glyph::draw(canvas, Glyph::Battery { percent }, center, 1.0, color, ts);
+    let value = format!("{percent}%");
+    let tinted = Style {
+        tabular: true,
+        ..label(color)
+    };
+    let x = center.0 - 12.5 - 6.0 - text.measure(&value, &tinted);
+    text.draw(canvas, &value, &tinted, x, middle, None, ts);
+}
+
+/// The microphone or camera dot: at the right end of a pill, and at the top
+/// right of a card.
+fn indicator(canvas: &mut PixmapMut, frame: &Frame<'_>, shape: Rect, grown: f32, ts: Transform) {
+    if frame.dot_alpha <= 0.001 {
+        return;
+    }
+    let mut middle = shape.y + shape.height / 2.0;
+    if let Some(n) = frame.stage.notch.filter(|_| frame.note_alpha >= 0.5) {
+        middle = shape.y + n.height + 11.0;
+    }
+    let right = shape.x + shape.width;
+    let x = right - lerp(6.0, 20.0, grown);
+    let y = lerp(middle, shape.y + frame.stage.drop() + 18.0, grown);
+    // Nothing is drawn where the camera housing is.
+    let hidden = frame
+        .stage
+        .notch
+        .is_some_and(|n| x - 2.5 < (WINDOW_WIDTH + n.width) / 2.0 && y - 2.5 < n.height);
+    if !hidden {
+        if let Some(path) = PathBuilder::from_circle(x, y, 2.5) {
+            shape::fill(canvas, &path, with_alpha(frame.dot, frame.dot_alpha), ts);
         }
     }
 }
