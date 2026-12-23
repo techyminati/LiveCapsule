@@ -9,8 +9,8 @@
 //! GNOME Shell stacks its top bar above every managed window (only
 //! override-redirect ones go over it), and i3 moves docks to a screen edge and
 //! reserves space for them. Unmanaged, the window sits exactly where it is put
-//! in Mutter, KWin, Xfwm, i3, and bspwm, at the price of raising itself when
-//! something else covers it. The EWMH hints are still set for compositors,
+//! in Mutter, KWin, Xfwm, i3, and bspwm, at the price of raising itself
+//! when focus moves. The EWMH hints are still set for compositors,
 //! which pick shadows and animations by window type.
 
 mod geometry;
@@ -118,7 +118,6 @@ struct Window<'c> {
     upload_all: bool,
     redraw: bool,
     last_draw: Option<Instant>,
-    last_raise: Option<Instant>,
     pointer: (f32, f32),
     hovering: bool,
     pressed: bool,
@@ -222,7 +221,6 @@ impl<'c> Window<'c> {
                 .override_redirect(1)
                 .event_mask(
                     xproto::EventMask::EXPOSURE
-                        | xproto::EventMask::VISIBILITY_CHANGE
                         | xproto::EventMask::POINTER_MOTION
                         | xproto::EventMask::BUTTON_PRESS
                         | xproto::EventMask::BUTTON_RELEASE
@@ -254,7 +252,6 @@ impl<'c> Window<'c> {
             upload_all: true,
             redraw: true,
             last_draw: None,
-            last_raise: None,
             pointer: (0.0, 0.0),
             hovering: false,
             pressed: false,
@@ -429,22 +426,13 @@ impl<'c> Window<'c> {
             Event::Expose(e) if e.count == 0 && !self.shown.is_empty() => {
                 self.upload(self.full())?;
             }
-            Event::VisibilityNotify(e) if e.state != xproto::Visibility::UNOBSCURED => {
-                // Rate limited, so that two windows insisting on the top
-                // cannot keep each other busy.
-                if self
-                    .last_raise
-                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(1))
-                {
-                    self.raise()?;
-                }
-            }
             Event::PropertyNotify(e) if e.window == self.root => {
                 if e.atom == u32::from(xproto::AtomEnum::RESOURCE_MANAGER) {
                     self.relayout()?;
                 } else if e.atom == self.atoms._NET_ACTIVE_WINDOW {
-                    // Compositing hides obscuring, but focus moving is when
-                    // another window is likely to have been raised.
+                    // Focus moving is when another window is likely to have
+                    // been raised. Being obscured is not a reason to raise:
+                    // the window on top may be a screen locker.
                     self.raise()?;
                 }
             }
@@ -483,8 +471,7 @@ impl<'c> Window<'c> {
         }
     }
 
-    fn raise(&mut self) -> Result<(), String> {
-        self.last_raise = Some(Instant::now());
+    fn raise(&self) -> Result<(), String> {
         self.conn
             .configure_window(
                 self.id,
