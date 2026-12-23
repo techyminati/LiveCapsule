@@ -53,7 +53,8 @@ sudo apt install ./livecapsule_VERSION_amd64.deb
 ```
 
 Use `arm64` in the name on arm64 machines. The package depends on `libc6` and recommends `curl`
-(album art) and `upower` (battery). `apt` installs the recommended packages unless you pass
+(album art), `upower` (battery), `pulseaudio-utils` (volume, output device, and microphone), and
+`pipewire-bin` (cameras used through PipeWire). `apt` installs the recommended packages unless you pass
 `--no-install-recommends`.
 
 The package installs:
@@ -73,7 +74,8 @@ tar -xzf livecapsule-VERSION-linux-x64.tar.gz
 ```
 
 Copy `livecapsule` to a directory on your `PATH`, for example `~/.local/bin`, to run it from
-anywhere. Install `curl` and `upower` through your package manager for album art and battery.
+anywhere. Install `curl` and `upower` through your package manager for album art and battery,
+`pactl` for volume, output device, and microphone, and `pw-dump` for cameras used through PipeWire.
 
 ## Arch Linux
 
