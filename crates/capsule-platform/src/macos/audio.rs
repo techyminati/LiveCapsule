@@ -263,9 +263,11 @@ pub fn spawn(events: Sender<PlatformEvent>) {
         );
         let mut last_output = None;
         let mut last_volume = None;
+        // Listen before reading, here and below, so that no change slips
+        // between the two.
+        let default = address(DEFAULT_OUTPUT, GLOBAL, MAIN);
+        watches.set(HashSet::from([(SYSTEM, default)]));
         loop {
-            // Listen before reading, so that no change slips between the two.
-            let default = address(DEFAULT_OUTPUT, GLOBAL, MAIN);
             let mut wanted = HashSet::from([(SYSTEM, default)]);
             let device = get::<u32>(SYSTEM, default).filter(|&device| device != 0);
             if let Some(device) = device {
