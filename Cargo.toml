@@ -4,7 +4,8 @@
 
 [workspace]
 resolver = "2"
-members = ["crates/capsule-core", "crates/capsule-platform", "src-tauri"]
+members = ["crates/*"]
+default-members = ["crates/livecapsule"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,17 +15,27 @@ authors = ["Aryan Sinha <techyminati@outlook.com>"]
 
 [workspace.dependencies]
 capsule-core = { path = "crates/capsule-core" }
+capsule-draw = { path = "crates/capsule-draw" }
+capsule-ui = { path = "crates/capsule-ui" }
 capsule-platform = { path = "crates/capsule-platform" }
+capsule-window = { path = "crates/capsule-window" }
+capsule-shell = { path = "crates/capsule-shell" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+env_logger = { version = "0.11", default-features = false }
+tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+windows = "0.61"
 
 [profile.dev]
 debug = "line-tables-only"
 
+# Text shaping and rasterizing are too slow unoptimized to judge animation.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
-panic = "abort"
 strip = true

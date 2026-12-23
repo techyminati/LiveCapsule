@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[package]
+name = "capsule-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+capsule-core.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = { version = "0.25", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }

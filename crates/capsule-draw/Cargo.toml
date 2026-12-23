@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[package]
+name = "capsule-draw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+capsule-core.workspace = true
+log.workspace = true
+tiny-skia.workspace = true
+image.workspace = true
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }

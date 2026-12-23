@@ -22,8 +22,8 @@ fn main() {
     for event in rx {
         match event {
             PlatformEvent::Media(Some(mut m)) => {
-                m.artwork = m.artwork.map(|a| format!("<{} bytes>", a.len()));
-                println!("{m:#?}");
+                let artwork = m.artwork.take().map(|a| a.len());
+                println!("{m:#?} artwork bytes: {artwork:?}");
             }
             other => println!("{other:?}"),
         }

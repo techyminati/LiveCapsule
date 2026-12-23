@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[package]
+name = "livecapsule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A dynamic island for laptops that never had one"
+
+[dependencies]
+capsule-core.workspace = true
+capsule-platform.workspace = true
+capsule-shell.workspace = true
+capsule-ui.workspace = true
+capsule-window.workspace = true
+log.workspace = true
+env_logger.workspace = true
