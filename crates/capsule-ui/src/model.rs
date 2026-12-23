@@ -4,10 +4,19 @@
 
 //! What the island should be showing, with every timer. No drawing here.
 
-use capsule_core::{MediaCommand, NowPlaying, PowerState};
+use capsule_core::{
+    AudioOutput, MediaCommand, NowPlaying, OutputKind, PowerState, Privacy, Volume,
+};
 use std::time::{Duration, Instant};
 
 pub const ALERT: Duration = Duration::from_millis(2600);
+pub const VOLUME: Duration = Duration::from_millis(1400);
+pub const TIMER_DONE: Duration = Duration::from_secs(6);
+/// Longer than anyone means, and short enough that deadlines cannot overflow.
+const LONGEST: Duration = Duration::from_secs(100 * 3600);
+pub const UNPLUGGED: Duration = Duration::from_millis(2200);
+/// A new output brings its own volume level, which nobody asked to see.
+pub const OUTPUT_SETTLE: Duration = Duration::from_millis(800);
 pub const NOT_PLAYING: Duration = Duration::from_millis(1600);
 pub const LEAVE: Duration = Duration::from_millis(450);
 /// Players often drop their session for a moment between tracks.
@@ -18,6 +27,24 @@ const LOW: [u8; 2] = [20, 10];
 pub enum Alert {
     Charging(u8),
     LowBattery(u8),
+    OnBattery(u8),
+    FullyCharged,
+    /// The level is read from [`Model::volume`], so that changes move the bar
+    /// without starting a new alert.
+    Volume,
+    Output(OutputKind),
+    TimerDone,
+}
+
+impl Alert {
+    /// An alert gives way only to one that ranks at least as high.
+    fn rank(self) -> u8 {
+        match self {
+            Alert::TimerDone => 2,
+            Alert::LowBattery(_) => 1,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +54,62 @@ pub enum Presentation {
     Expanded,
     Alert(Alert),
     NotPlaying,
+    Timer,
+    TimerCard,
+}
+
+/// The card that is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Card {
+    Music,
+    Timer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Countdown {
+    Until(Instant),
+    Paused(Duration),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Timer {
+    length: Duration,
+    state: Countdown,
+}
+
+impl Timer {
+    pub fn remaining(&self, now: Instant) -> Duration {
+        match self.state {
+            Countdown::Until(end) => end.saturating_duration_since(now),
+            Countdown::Paused(left) => left,
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        matches!(self.state, Countdown::Paused(_))
+    }
+
+    /// The share of the countdown still to go.
+    pub fn fraction(&self, now: Instant) -> f32 {
+        self.remaining(now).as_secs_f32() / self.length.as_secs_f32().max(f32::EPSILON)
+    }
+
+    /// What the display reads: whole seconds, rounded up, as on iPhone.
+    pub fn seconds(&self, now: Instant) -> u64 {
+        let left = self.remaining(now);
+        left.as_secs() + u64::from(left.subsec_nanos() > 0)
+    }
+
+    /// When the display next changes.
+    pub fn next_change(&self, now: Instant) -> Option<Instant> {
+        match self.state {
+            Countdown::Until(end) => {
+                let after = self.seconds(now).saturating_sub(1);
+                end.checked_sub(Duration::from_secs(after))
+            }
+            Countdown::Paused(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -35,28 +118,45 @@ pub struct Model {
     pub media: Option<NowPlaying>,
     live: bool,
     gap_until: Option<Instant>,
-    expanded: bool,
+    card: Option<Card>,
+    pub timer: Option<Timer>,
     alert: Option<(Alert, Instant)>,
     not_playing_until: Option<Instant>,
     leave_at: Option<Instant>,
     power: Option<PowerState>,
     low_fired: [bool; 2],
+    full_fired: bool,
+    /// The last level and output heard of; a gap in between changes nothing.
+    pub volume: Option<Volume>,
+    pub output: Option<AudioOutput>,
+    output_seen: bool,
+    settle_until: Option<Instant>,
+    pub privacy: Privacy,
     pub scrub: Option<u64>,
 }
 
 impl Model {
     pub fn presentation(&self) -> Presentation {
-        if self.expanded {
+        if self.card == Some(Card::Music) {
             Presentation::Expanded
+        } else if self.card == Some(Card::Timer) {
+            Presentation::TimerCard
         } else if let Some((alert, _)) = self.alert {
             Presentation::Alert(alert)
         } else if self.live {
             Presentation::Compact
+        } else if self.timer.is_some() {
+            Presentation::Timer
         } else if self.not_playing_until.is_some() {
             Presentation::NotPlaying
         } else {
             Presentation::Idle
         }
+    }
+
+    /// True when the timer sits in its own circle beside the music.
+    pub fn minimal(&self) -> bool {
+        self.timer.is_some() && self.presentation() == Presentation::Compact
     }
 
     pub fn playing(&self) -> bool {
@@ -67,9 +167,20 @@ impl Model {
         if self.gap_until.is_some_and(|t| now >= t) {
             self.gap_until = None;
             self.live = false;
-            self.expanded = false;
-            self.leave_at = None;
             self.scrub = None;
+            if self.card == Some(Card::Music) {
+                self.close();
+            }
+        }
+        if self
+            .timer
+            .is_some_and(|t| !t.paused() && t.remaining(now).is_zero())
+        {
+            self.timer = None;
+            if self.card == Some(Card::Timer) {
+                self.close();
+            }
+            self.raise(Alert::TimerDone, now, TIMER_DONE);
         }
         if self.alert.is_some_and(|(_, t)| now >= t) {
             self.alert = None;
@@ -78,13 +189,18 @@ impl Model {
             self.not_playing_until = None;
         }
         if self.scrub.is_none() && self.leave_at.is_some_and(|t| now >= t) {
-            self.leave_at = None;
-            self.expanded = false;
+            self.close();
         }
+    }
+
+    fn close(&mut self) {
+        self.card = None;
+        self.leave_at = None;
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
         [
+            self.timer.and_then(|t| self.timer_end(t)),
             self.gap_until,
             self.alert.map(|(_, t)| t),
             self.not_playing_until,
@@ -93,6 +209,54 @@ impl Model {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    fn timer_end(&self, timer: Timer) -> Option<Instant> {
+        match timer.state {
+            Countdown::Until(end) => Some(end),
+            Countdown::Paused(_) => None,
+        }
+    }
+
+    /// When a running timer ends.
+    pub fn timer_deadline(&self) -> Option<Instant> {
+        self.timer.and_then(|t| self.timer_end(t))
+    }
+
+    pub fn start_timer(&mut self, length: Duration, now: Instant) {
+        let length = length.min(LONGEST);
+        self.timer = Some(Timer {
+            length,
+            state: Countdown::Until(now + length),
+        });
+        self.not_playing_until = None;
+        self.dismiss(|a| a == Alert::TimerDone);
+    }
+
+    pub fn cancel_timer(&mut self) {
+        self.timer = None;
+        if self.card == Some(Card::Timer) {
+            self.close();
+        }
+        self.dismiss(|a| a == Alert::TimerDone);
+    }
+
+    /// Pauses a running timer and resumes a paused one.
+    pub fn toggle_timer(&mut self, now: Instant) {
+        if let Some(timer) = &mut self.timer {
+            timer.state = match timer.state {
+                Countdown::Until(_) => Countdown::Paused(timer.remaining(now)),
+                Countdown::Paused(left) => Countdown::Until(now + left),
+            };
+        }
+    }
+
+    /// A click on the circle beside the pill.
+    pub fn open_timer(&mut self) {
+        if self.timer.is_some() {
+            self.card = Some(Card::Timer);
+            self.alert = None;
+        }
     }
 
     pub fn set_media(&mut self, media: Option<NowPlaying>, now: Instant) {
@@ -125,17 +289,28 @@ impl Model {
                 *fired = false;
             }
         }
+        let was_plugged = previous.map(|p| p.plugged_in);
         if power.plugged_in {
-            if previous.is_some_and(|p| !p.plugged_in) {
-                self.alert = Some((Alert::Charging(power.percent), now + ALERT));
-            } else if matches!(self.alert, Some((Alert::LowBattery(_), _))) {
-                self.alert = None;
+            let full = power.percent >= 100;
+            if was_plugged == Some(false) {
+                // Plugging in answers a low battery, whatever its rank.
+                self.dismiss(|a| matches!(a, Alert::LowBattery(_)));
+                self.raise(Alert::Charging(power.percent), now, ALERT);
+                // Charging already says so; "Fully Charged" would repeat it.
+                self.full_fired = full;
+            } else {
+                self.dismiss(|a| matches!(a, Alert::LowBattery(_) | Alert::OnBattery(_)));
+                if full && !self.full_fired {
+                    self.full_fired = true;
+                    if previous.is_some_and(|p| p.percent < 100) {
+                        self.raise(Alert::FullyCharged, now, ALERT);
+                    }
+                }
             }
             return;
         }
-        if matches!(self.alert, Some((Alert::Charging(_), _))) {
-            self.alert = None;
-        }
+        self.full_fired = false;
+        self.dismiss(|a| matches!(a, Alert::Charging(_) | Alert::FullyCharged));
         let mut crossed = false;
         for (fired, level) in self.low_fired.iter_mut().zip(LOW) {
             if power.percent <= level && !*fired {
@@ -144,22 +319,72 @@ impl Model {
             }
         }
         if crossed {
-            self.alert = Some((Alert::LowBattery(power.percent), now + ALERT));
+            self.raise(Alert::LowBattery(power.percent), now, ALERT);
+        } else if was_plugged == Some(true) {
+            self.raise(Alert::OnBattery(power.percent), now, UNPLUGGED);
         }
+    }
+
+    pub fn set_volume(&mut self, volume: Option<Volume>, now: Instant) {
+        let Some(volume) = volume else { return };
+        let previous = self.volume.replace(volume);
+        let settling = self.settle_until.is_some_and(|t| now < t);
+        if previous.is_some_and(|p| p != volume) && !settling {
+            self.raise(Alert::Volume, now, VOLUME);
+        }
+    }
+
+    pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
+        let first = !std::mem::replace(&mut self.output_seen, true);
+        let Some(output) = output else { return };
+        if self.output.as_ref() == Some(&output) {
+            return;
+        }
+        let kind = output.kind;
+        let worth_saying = kind == OutputKind::Headphones || output.wireless;
+        self.output = Some(output);
+        if first {
+            return;
+        }
+        self.settle_until = Some(now + OUTPUT_SETTLE);
+        self.dismiss(|a| matches!(a, Alert::Volume | Alert::Output(_)));
+        if worth_saying && kind != OutputKind::BuiltIn {
+            self.raise(Alert::Output(kind), now, ALERT);
+        }
+    }
+
+    fn raise(&mut self, alert: Alert, now: Instant, length: Duration) {
+        if self.alert.is_none_or(|(a, _)| alert.rank() >= a.rank()) {
+            self.alert = Some((alert, now + length));
+        }
+    }
+
+    fn dismiss(&mut self, which: impl Fn(Alert) -> bool) {
+        if self.alert.is_some_and(|(a, _)| which(a)) {
+            self.alert = None;
+        }
+    }
+
+    pub fn set_privacy(&mut self, privacy: Privacy) {
+        self.privacy = privacy;
     }
 
     /// A click on the pill itself.
     pub fn click_pill(&mut self, now: Instant) {
-        if self.live {
-            self.expanded = true;
+        if matches!(self.alert, Some((Alert::TimerDone, _))) {
             self.alert = None;
+        } else if self.live {
+            self.card = Some(Card::Music);
+            self.alert = None;
+        } else if self.timer.is_some() {
+            self.open_timer();
         } else if self.alert.is_none() {
             self.not_playing_until = Some(now + NOT_PLAYING);
         }
     }
 
     pub fn pointer_inside(&mut self, inside: bool, now: Instant) {
-        if inside || !self.expanded {
+        if inside || self.card.is_none() {
             self.leave_at = None;
         } else if self.leave_at.is_none() {
             self.leave_at = Some(now + LEAVE);
@@ -254,6 +479,177 @@ pub(crate) mod tests {
             model.tick(now + ALERT);
         }
         assert_eq!(shown, [20, 10]);
+    }
+
+    fn volume(percent: u8) -> Option<Volume> {
+        Some(Volume {
+            percent,
+            muted: false,
+        })
+    }
+
+    fn output(name: &str, kind: OutputKind) -> Option<AudioOutput> {
+        Some(AudioOutput {
+            name: name.into(),
+            kind,
+            wireless: kind != OutputKind::BuiltIn,
+        })
+    }
+
+    #[test]
+    fn first_readings_are_only_recorded() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_output(output("AirPods Pro", OutputKind::Headphones), now);
+        model.set_privacy(Privacy {
+            microphone: true,
+            camera: false,
+        });
+        model.set_power(power(100, true), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+        model.set_volume(volume(40), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn volume_changes_extend_one_alert() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_volume(volume(46), now);
+        model.set_volume(volume(52), now + ms(1000));
+        model.tick(now + ms(1000) + VOLUME - ms(1));
+        assert_eq!(model.presentation(), Presentation::Alert(Alert::Volume));
+        model.tick(now + ms(1000) + VOLUME);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn a_new_output_is_announced_without_its_volume() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_output(output("Speakers", OutputKind::BuiltIn), now);
+        model.set_output(output("AirPods Pro", OutputKind::Headphones), now);
+        model.set_volume(volume(70), now + ms(100));
+        let headphones = Presentation::Alert(Alert::Output(OutputKind::Headphones));
+        assert_eq!(model.presentation(), headphones);
+        model.set_output(output("Speakers", OutputKind::BuiltIn), now + ms(200));
+        model.set_volume(volume(40), now + ms(300));
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn low_battery_outranks_the_volume_keys() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.set_power(power(21, false), now);
+        model.set_power(power(20, false), now);
+        model.set_volume(volume(46), now);
+        let low = Presentation::Alert(Alert::LowBattery(20));
+        assert_eq!(model.presentation(), low);
+        model.set_power(power(20, true), now);
+        let charging = Presentation::Alert(Alert::Charging(20));
+        assert_eq!(model.presentation(), charging);
+        model.set_volume(volume(52), now);
+        assert_eq!(model.presentation(), Presentation::Alert(Alert::Volume));
+    }
+
+    #[test]
+    fn unplugged_and_fully_charged() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_power(power(99, true), now);
+        model.set_power(power(100, true), now);
+        assert_eq!(
+            model.presentation(),
+            Presentation::Alert(Alert::FullyCharged)
+        );
+        model.tick(now + ALERT);
+        model.set_power(power(99, true), now);
+        model.set_power(power(100, true), now);
+        assert_eq!(model.presentation(), Presentation::Idle);
+        model.set_power(power(100, false), now);
+        let unplugged = Presentation::Alert(Alert::OnBattery(100));
+        assert_eq!(model.presentation(), unplugged);
+        model.tick(now + UNPLUGGED);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn a_timer_rounds_up_pauses_and_finishes() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.start_timer(ms(300_000), now);
+        assert_eq!(model.presentation(), Presentation::Timer);
+        let shown = |m: &Model, at| m.timer.map(|t| t.seconds(at));
+        assert_eq!(shown(&model, now), Some(300));
+        assert_eq!(shown(&model, now + ms(1)), Some(300));
+        assert_eq!(shown(&model, now + ms(1000)), Some(299));
+        assert_eq!(shown(&model, now + ms(299_999)), Some(1));
+        let timer = model.timer.expect("running");
+        assert_eq!(timer.next_change(now + ms(400)), Some(now + ms(1000)));
+        assert_eq!(timer.next_change(now + ms(1000)), Some(now + ms(2000)));
+
+        model.toggle_timer(now + ms(10_500));
+        assert_eq!(model.next_deadline(), None);
+        model.tick(now + ms(900_000));
+        assert_eq!(shown(&model, now + ms(900_000)), Some(290));
+        model.toggle_timer(now + ms(900_000));
+        let end = now + ms(900_000 + 289_500);
+        assert_eq!(model.next_deadline(), Some(end));
+
+        model.tick(end);
+        assert!(model.timer.is_none());
+        let done = Presentation::Alert(Alert::TimerDone);
+        assert_eq!(model.presentation(), done);
+        model.tick(end + TIMER_DONE - ms(1));
+        assert_eq!(model.presentation(), done);
+        model.tick(end + TIMER_DONE);
+        assert_eq!(model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn a_finished_timer_waits_for_a_click_and_a_cancelled_one_is_gone() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_volume(volume(40), now);
+        model.start_timer(ms(1000), now);
+        model.click_pill(now);
+        assert_eq!(model.presentation(), Presentation::TimerCard);
+        model.tick(now + ms(1000));
+        model.set_volume(volume(50), now + ms(1100));
+        let done = Presentation::Alert(Alert::TimerDone);
+        assert_eq!(model.presentation(), done);
+        model.click_pill(now + ms(1200));
+        assert_eq!(model.presentation(), Presentation::Idle);
+
+        model.start_timer(ms(60_000), now);
+        model.open_timer();
+        model.cancel_timer();
+        assert_eq!(model.presentation(), Presentation::Idle);
+        assert_eq!(model.next_deadline(), None);
+    }
+
+    #[test]
+    fn music_keeps_the_pill_and_the_timer_steps_aside() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        model.set_media(Some(track("a")), now);
+        model.start_timer(ms(60_000), now);
+        assert_eq!(model.presentation(), Presentation::Compact);
+        assert!(model.minimal());
+        model.click_pill(now);
+        assert_eq!(model.presentation(), Presentation::Expanded);
+        assert!(!model.minimal());
+        model.pointer_inside(false, now);
+        model.tick(now + LEAVE);
+        model.open_timer();
+        model.set_media(None, now);
+        model.tick(now + TRACK_GAP);
+        assert_eq!(model.presentation(), Presentation::TimerCard);
     }
 
     #[test]

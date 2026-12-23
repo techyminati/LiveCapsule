@@ -10,7 +10,7 @@ mod spring;
 mod tween;
 
 use capsule_core::*;
-use capsule_draw::artwork::Artwork;
+use capsule_draw::{artwork::Artwork, Color};
 use model::{Alert, Model, Presentation};
 use scene::{Control, Painter, Stage};
 use spring::Spring;
@@ -22,6 +22,10 @@ const HIT_PADDING: f32 = 4.0;
 /// The waveform redraws at about 30 fps.
 const WAVE_FRAME: Duration = Duration::from_millis(33);
 const CLOCK_FRAME: Duration = Duration::from_millis(250);
+/// "Timer Done" fades and returns once in this many seconds.
+const PULSE: f32 = 1.0;
+/// How far the circle travels from inside the pill's end.
+const SPLIT: f32 = scene::BUBBLE + scene::BUBBLE_GAP;
 /// Title marquee: pause, then points per second.
 const SCROLL_WAIT: f32 = 1.2;
 const SCROLL_SPEED: f32 = 30.0;
@@ -58,6 +62,10 @@ pub struct IslandView {
     press: Spring,
     bar: Spring,
     activity: Spring,
+    /// The volume bar, in percent: a spring's rest threshold is too coarse for
+    /// a fraction.
+    level: Spring,
+    split: Spring,
     /// When the springs were last advanced.
     stepped: Instant,
     born: Instant,
@@ -66,11 +74,22 @@ pub struct IslandView {
     card_alpha: Tween,
     alert_alpha: Tween,
     note_alpha: Tween,
+    dot_alpha: Tween,
+    timer_alpha: Tween,
+    timer_card_alpha: Tween,
+    bubble_alpha: Tween,
     swap: Tween,
 
     shown: Shown,
     previous: Option<Shown>,
     alert: Option<Alert>,
+    /// The indicator's last color, kept while it fades out.
+    dot: Color,
+    /// The timer's last reading, kept while it fades out.
+    countdown: scene::Countdown,
+    /// The open card, or the last one, is the timer's.
+    timer_card: bool,
+    done_since: Instant,
     pointer: Option<(f32, f32)>,
     pressed: Option<Control>,
     expanded_since: Option<Instant>,
@@ -91,16 +110,26 @@ impl IslandView {
             press: Spring::new(1.0),
             bar: Spring::new(0.0),
             activity: Spring::new(0.0),
+            level: Spring::new(0.0),
+            split: Spring::new(0.0),
             stepped: now,
             born: now,
             media_alpha: hidden,
             card_alpha: hidden,
             alert_alpha: hidden,
             note_alpha: hidden,
+            dot_alpha: hidden,
+            timer_alpha: hidden,
+            timer_card_alpha: hidden,
+            bubble_alpha: hidden,
             swap: Tween::new(1.0, now),
             shown: Shown::default(),
             previous: None,
             alert: None,
+            dot: Color::TRANSPARENT,
+            countdown: scene::Countdown::default(),
+            timer_card: false,
+            done_since: now,
             pointer: None,
             pressed: None,
             expanded_since: None,
@@ -128,20 +157,45 @@ impl IslandView {
         self.sync(now);
     }
 
-    pub fn set_volume(&mut self, _volume: Option<Volume>, _now: Instant) {}
+    pub fn set_volume(&mut self, volume: Option<Volume>, now: Instant) {
+        self.step(now);
+        let showing = self.alert_alpha.value(now) > 0.0 && self.alert == Some(Alert::Volume);
+        // A bar that is arriving starts where the level was.
+        if let Some(old) = self.model.volume.filter(|_| !showing) {
+            self.level = Spring::new(f32::from(old.percent));
+        }
+        self.model.set_volume(volume, now);
+        self.sync(now);
+    }
 
-    pub fn set_output(&mut self, _output: Option<AudioOutput>, _now: Instant) {}
+    pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
+        self.step(now);
+        self.model.set_output(output, now);
+        self.sync(now);
+    }
 
-    pub fn set_privacy(&mut self, _privacy: Privacy, _now: Instant) {}
+    pub fn set_privacy(&mut self, privacy: Privacy, now: Instant) {
+        self.step(now);
+        self.model.set_privacy(privacy);
+        self.sync(now);
+    }
 
     /// Replaces any running timer.
-    pub fn start_timer(&mut self, _length: Duration, _now: Instant) {}
+    pub fn start_timer(&mut self, length: Duration, now: Instant) {
+        self.step(now);
+        self.model.start_timer(length, now);
+        self.sync(now);
+    }
 
-    pub fn cancel_timer(&mut self, _now: Instant) {}
+    pub fn cancel_timer(&mut self, now: Instant) {
+        self.step(now);
+        self.model.cancel_timer();
+        self.sync(now);
+    }
 
     /// True while a timer runs or is paused.
     pub fn has_timer(&self) -> bool {
-        false
+        self.model.timer.is_some()
     }
 
     /// The camera housing of the display the island is on, if it has one.
@@ -211,6 +265,7 @@ impl IslandView {
         let time = now.saturating_duration_since(self.born).as_secs_f32();
         let activity = self.activity.value.clamp(0.0, 1.0);
         let presentation = self.model.presentation();
+        let alert_size = self.alert_size();
         let frame = scene::Frame {
             stage: self.stage,
             width: self.width.value,
@@ -223,7 +278,23 @@ impl IslandView {
             card_alpha: self.card_alpha.value(now),
             alert: self.alert,
             alert_alpha: self.alert_alpha.value(now),
+            alert_size,
+            volume: self.model.volume.unwrap_or(Volume {
+                percent: 0,
+                muted: false,
+            }),
+            level: self.level.value,
+            output_name: self.model.output.as_ref().map_or("", |o| &o.name),
+            dot: self.dot,
+            dot_alpha: self.dot_alpha.value(now),
             note_alpha: self.note_alpha.value(now),
+            timer_card: self.timer_card,
+            countdown: self.countdown,
+            timer_alpha: self.timer_alpha.value(now),
+            timer_card_alpha: self.timer_card_alpha.value(now),
+            split: self.split.value,
+            bubble_alpha: self.bubble_alpha.value(now),
+            pulse: self.pulse(now),
             bars: bars(time, activity),
             position_ms: self.model.position(now_ms()),
             title_scroll: self.title_scroll(now),
@@ -247,19 +318,30 @@ impl IslandView {
             &self.press,
             &self.bar,
             &self.activity,
+            &self.level,
+            &self.split,
         ];
         let tweens = [
             &self.media_alpha,
             &self.card_alpha,
             &self.alert_alpha,
             &self.note_alpha,
+            &self.dot_alpha,
+            &self.timer_alpha,
+            &self.timer_card_alpha,
+            &self.bubble_alpha,
             &self.swap,
         ];
         if springs.iter().any(|s| !s.settled()) || tweens.iter().any(|t| !t.done(now)) {
             return NextFrame::Now;
         }
         if !self.settings.show_island {
-            return NextFrame::Idle;
+            // A hidden timer still has to finish.
+            return match self.model.timer_deadline() {
+                Some(end) if end <= now => NextFrame::Now,
+                Some(end) => NextFrame::At(end),
+                None => NextFrame::Idle,
+            };
         }
         let presentation = self.model.presentation();
         let mut next = self.model.next_deadline();
@@ -272,7 +354,20 @@ impl IslandView {
                 at(now + CLOCK_FRAME);
             }
         }
-        if let Some(since) = self.expanded_since.filter(|_| self.title_overflow > 0.0) {
+        let counting = matches!(presentation, Presentation::Timer | Presentation::TimerCard)
+            || self.model.minimal();
+        if let Some(change) = self.model.timer.and_then(|t| t.next_change(now)) {
+            if counting {
+                at(change);
+            }
+        }
+        if presentation == Presentation::Alert(Alert::TimerDone) && !self.reduced_motion {
+            at(now + WAVE_FRAME);
+        }
+        let marquee = self
+            .expanded_since
+            .filter(|_| presentation == Presentation::Expanded && self.title_overflow > 0.0);
+        if let Some(since) = marquee {
             let t = now.saturating_duration_since(since).as_secs_f32();
             if t < SCROLL_WAIT {
                 at(since + Duration::from_secs_f32(SCROLL_WAIT));
@@ -291,6 +386,23 @@ impl IslandView {
         if !self.settings.show_island {
             return Rect::default();
         }
+        let pill = self.pill_region();
+        if !self.model.minimal() {
+            return pill;
+        }
+        // One rectangle over both shapes; the gap between them is small.
+        let circle = self.bubble();
+        let right = (circle.x + circle.width + HIT_PADDING).max(pill.x + pill.width);
+        Rect::new(pill.x, pill.y, right - pill.x, pill.height)
+    }
+
+    /// Where the circle settles beside the pill.
+    fn bubble(&self) -> Rect {
+        let pill = self.stage.shape((self.width.target, self.height.target));
+        self.stage.bubble(pill, SPLIT)
+    }
+
+    fn pill_region(&self) -> Rect {
         // While collapsing, stay large until the shape has arrived.
         let size = |s: &Spring| {
             if s.settled() {
@@ -317,6 +429,8 @@ impl IslandView {
             &mut self.press,
             &mut self.bar,
             &mut self.activity,
+            &mut self.level,
+            &mut self.split,
         ] {
             spring.advance(seconds);
         }
@@ -326,18 +440,36 @@ impl IslandView {
     /// Points every animation at what the model now says.
     fn sync(&mut self, now: Instant) {
         let presentation = self.model.presentation();
-        let expanded = presentation == Presentation::Expanded;
+        let visible = matches!(presentation, Presentation::Compact | Presentation::Expanded);
+        if let Some(timer) = self.model.timer {
+            self.countdown = scene::Countdown {
+                seconds: timer.seconds(now),
+                fraction: timer.fraction(now),
+                paused: timer.paused(),
+            };
+        }
+        // First, so that the alert is known when the pill is sized for it.
+        self.fade(now, visible);
+        let expanded = matches!(
+            presentation,
+            Presentation::Expanded | Presentation::TimerCard
+        );
+        if expanded {
+            self.timer_card = presentation == Presentation::TimerCard;
+        }
         let hovered = !expanded
             && self
                 .pointer
-                .is_some_and(|(x, y)| self.hit_region().contains(x, y));
+                .is_some_and(|(x, y)| self.pill_region().contains(x, y));
 
         let (mut w, mut h) = match presentation {
             Presentation::Idle => self.stage.idle(),
             Presentation::Compact => self.stage.compact(),
             Presentation::Expanded => self.stage.expanded(),
-            Presentation::Alert(_) => self.stage.alert(),
+            Presentation::Alert(_) => self.alert_size(),
             Presentation::NotPlaying => self.stage.note(),
+            Presentation::Timer => self.stage.timer(self.countdown.seconds >= 3600),
+            Presentation::TimerCard => self.stage.timer_card(),
         };
         let was_expanded = self.expanded_since.is_some();
         let (response, damping) = if expanded {
@@ -363,8 +495,21 @@ impl IslandView {
 
         let pressing = matches!(
             self.pressed,
-            Some(Control::Previous | Control::Toggle | Control::Next)
+            Some(
+                Control::Previous
+                    | Control::Toggle
+                    | Control::Next
+                    | Control::Pause
+                    | Control::Cancel
+            )
         );
+        // Without motion the circle stays put and only fades.
+        let out = self.model.minimal() || self.reduced_motion;
+        self.split
+            .retarget(if out { SPLIT } else { 0.0 }, 0.45, 0.72);
+        if let Some(volume) = self.model.volume {
+            self.level.retarget(f32::from(volume.percent), 0.2, 1.0);
+        }
         self.press
             .retarget(if pressing { 0.88 } else { 1.0 }, 0.2, 0.8);
         let on_bar = expanded
@@ -384,13 +529,12 @@ impl IslandView {
                 &mut self.press,
                 &mut self.bar,
                 &mut self.activity,
+                &mut self.level,
+                &mut self.split,
             ] {
                 spring.snap();
             }
         }
-
-        let visible = expanded || presentation == Presentation::Compact;
-        self.fade(now, visible);
 
         if expanded && !was_expanded {
             self.expanded_since = Some(now);
@@ -421,6 +565,11 @@ impl IslandView {
             60,
         );
         if let Presentation::Alert(alert) = presentation {
+            // Different news fades in afresh; the same news just updates.
+            if self.alert != Some(alert) {
+                self.alert_alpha = Tween::new(0.0, now);
+                self.done_since = now;
+            }
             self.alert = Some(alert);
         }
         aim(
@@ -429,10 +578,49 @@ impl IslandView {
             60,
         );
         aim(
+            &mut self.timer_alpha,
+            presentation == Presentation::Timer,
+            60,
+        );
+        aim(
+            &mut self.timer_card_alpha,
+            presentation == Presentation::TimerCard,
+            60,
+        );
+        aim(&mut self.bubble_alpha, self.model.minimal(), 60);
+        aim(
             &mut self.note_alpha,
             presentation == Presentation::NotPlaying,
             60,
         );
+        let Privacy { microphone, camera } = self.model.privacy;
+        // The camera wins, as on iPhone.
+        if camera {
+            self.dot = Color::from_rgba8(0x30, 0xd1, 0x58, 255);
+        } else if microphone {
+            self.dot = Color::from_rgba8(0xff, 0x9f, 0x0a, 255);
+        }
+        aim(&mut self.dot_alpha, camera || microphone, 0);
+    }
+
+    fn pulse(&self, now: Instant) -> f32 {
+        if self.reduced_motion {
+            return 1.0;
+        }
+        let t = now.saturating_duration_since(self.done_since).as_secs_f32();
+        0.7 + 0.3 * (t / PULSE * std::f32::consts::TAU).cos()
+    }
+
+    /// Where the alert on screen settles.
+    fn alert_size(&mut self) -> (f32, f32) {
+        match (self.alert, &self.model.output) {
+            (Some(Alert::Output(_)), Some(output)) => {
+                let style = scene::alert_style(Color::WHITE);
+                let width = self.painter.measure(&output.name, &style);
+                self.stage.output_alert(width)
+            }
+            _ => self.stage.alert(),
+        }
     }
 
     fn is_hover_change(&self, width: f32, height: f32) -> bool {
@@ -478,10 +666,13 @@ impl IslandView {
     }
 
     fn click(&mut self, control: Option<Control>, now: Instant) -> Option<MediaCommand> {
-        // The pill answers even when there has never been a session.
-        if control == Some(Control::Pill) {
-            self.open(now);
-            return None;
+        match control {
+            // The pill answers even when there has never been a session.
+            Some(Control::Pill) => self.open(now),
+            Some(Control::Bubble) => self.model.open_timer(),
+            Some(Control::Pause) => self.model.toggle_timer(now),
+            Some(Control::Cancel) => self.model.cancel_timer(),
+            _ => {}
         }
         let media = self.model.media.as_ref()?;
         match control? {
@@ -503,11 +694,36 @@ impl IslandView {
     }
 
     fn control_at(&self, x: f32, y: f32) -> Option<Control> {
-        if self.model.presentation() != Presentation::Expanded {
-            return self.hit_region().contains(x, y).then_some(Control::Pill);
+        let presentation = self.model.presentation();
+        if !matches!(
+            presentation,
+            Presentation::Expanded | Presentation::TimerCard
+        ) {
+            if !self.hit_region().contains(x, y) {
+                return None;
+            }
+            // The gap is split between the two shapes.
+            let beside = self.model.minimal() && x >= self.bubble().x - scene::BUBBLE_GAP / 2.0;
+            return Some(if beside {
+                Control::Bubble
+            } else {
+                Control::Pill
+            });
         }
         let card = self.stage.card();
         let (x, y) = (x - card.0, y - card.1);
+        if presentation == Presentation::TimerCard {
+            let on = |center: (f32, f32)| {
+                (x - center.0).hypot(y - center.1) <= scene::BUTTON_RADIUS + 3.0
+            };
+            return if on(scene::PAUSE) {
+                Some(Control::Pause)
+            } else if on(scene::CANCEL) {
+                Some(Control::Cancel)
+            } else {
+                None
+            };
+        }
         let near =
             |center: (f32, f32)| (x - center.0).abs() <= 30.0 && (y - center.1).abs() <= 22.0;
         if near(scene::PREVIOUS) {
@@ -674,6 +890,165 @@ mod tests {
         assert!(view.hit_region().width > 126.0);
         run(&mut view, now, 2000);
         assert_eq!(view.hit_region().width, 126.0);
+    }
+
+    const NOTCH: Notch = Notch {
+        width: 179.0,
+        height: 32.0,
+    };
+
+    /// True when nothing but black or nothing at all is where the camera is.
+    fn housing_is_clear(view: &mut IslandView, now: Instant) -> bool {
+        let mut pixels = vec![0; 420 * 240 * 4];
+        let mut canvas = Canvas {
+            width: 420,
+            height: 240,
+            scale: 1.0,
+            pixels: &mut pixels,
+        };
+        view.draw(&mut canvas, now);
+        let left = ((WINDOW_WIDTH - NOTCH.width) / 2.0).ceil() as usize;
+        let right = ((WINDOW_WIDTH + NOTCH.width) / 2.0) as usize;
+        (0..NOTCH.height as usize).all(|y| {
+            (left..right).all(|x| {
+                let at = (y * 420 + x) * 4;
+                pixels[at..at + 3] == [0, 0, 0]
+            })
+        })
+    }
+
+    #[test]
+    fn alerts_and_the_dot_leave_the_housing_clear() {
+        let mut now = Instant::now();
+        let mut view = view(now);
+        view.set_notch(Some(NOTCH), now);
+        view.set_privacy(
+            Privacy {
+                microphone: true,
+                camera: false,
+            },
+            now,
+        );
+        let volume = |percent| {
+            Some(Volume {
+                percent,
+                muted: false,
+            })
+        };
+        view.set_volume(volume(10), now);
+        view.set_volume(volume(100), now);
+        now = run(&mut view, now, 600);
+        assert!(housing_is_clear(&mut view, now));
+        let output = |kind| {
+            Some(AudioOutput {
+                name: "A very long name for a pair of headphones".into(),
+                kind,
+                wireless: true,
+            })
+        };
+        view.set_output(output(OutputKind::Other), now);
+        view.set_output(output(OutputKind::Headphones), now);
+        now = run(&mut view, now, 600);
+        assert!(housing_is_clear(&mut view, now));
+    }
+
+    fn minutes(n: u64) -> Duration {
+        Duration::from_secs(60 * n)
+    }
+
+    #[test]
+    fn the_circle_opens_the_timer_and_the_pill_opens_music() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_media(Some(track("a")), now);
+        view.start_timer(minutes(5), now);
+        assert!(view.has_timer());
+        let now = run(&mut view, now, 2000);
+        let pill = Stage::default().shape(Stage::default().compact());
+        let circle = view.bubble();
+        assert_eq!(circle.x, pill.x + pill.width + scene::BUBBLE_GAP);
+        let (x, y) = circle.center();
+        let region = view.hit_region();
+        assert!(region.contains(x, y) && region.contains(circle.x + 29.0, y));
+        assert!(region.contains(pill.x + 1.0, y));
+
+        click(&mut view, x, y, now);
+        assert_eq!(view.model.presentation(), Presentation::TimerCard);
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 40.0 }, now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.height.value, 84.0);
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2000);
+        click(&mut view, 210.0, 20.0, now);
+        assert_eq!(view.model.presentation(), Presentation::Expanded);
+    }
+
+    #[test]
+    fn the_card_pauses_and_cancels() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.start_timer(minutes(5), now);
+        click(&mut view, 210.0, 20.0, now);
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 40.0 }, now);
+        let now = run(&mut view, now, 2000);
+        let card = Stage::default().card();
+        let at = |c: (f32, f32)| (card.0 + c.0, card.1 + c.1);
+        let (x, y) = at(scene::PAUSE);
+        click(&mut view, x, y, now);
+        let now = run(&mut view, now, 1000);
+        assert!(view.has_timer());
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        let (x, y) = at(scene::CANCEL);
+        click(&mut view, x, y, now);
+        assert!(!view.has_timer());
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn a_running_timer_redraws_on_the_second() {
+        let start = Instant::now();
+        let mut view = view(start);
+        view.start_timer(minutes(5), start);
+        let now = run(&mut view, start, 2500);
+        let third = start + Duration::from_secs(3);
+        assert_eq!(view.next_frame(now), NextFrame::At(third));
+        view.set_media(Some(track("a")), now);
+        click(&mut view, 210.0, 20.0, now);
+        view.pointer(PointerEvent::Left, now);
+        let hidden = Settings {
+            show_island: false,
+            ..Settings::default()
+        };
+        view.set_settings(hidden, now);
+        let now = run(&mut view, now, 2000);
+        let end = start + minutes(5);
+        assert_eq!(view.next_frame(now), NextFrame::At(end));
+    }
+
+    #[test]
+    fn timer_states_leave_the_housing_clear() {
+        let mut now = Instant::now();
+        let mut view = view(now);
+        view.set_notch(Some(NOTCH), now);
+        for length in [59, 90] {
+            view.start_timer(minutes(length), now);
+            now = run(&mut view, now, 2000);
+            assert!(housing_is_clear(&mut view, now));
+        }
+        view.set_media(Some(track("a")), now);
+        now = run(&mut view, now, 2000);
+        assert!(housing_is_clear(&mut view, now));
+        let (x, y) = view.bubble().center();
+        click(&mut view, x, y, now);
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, now);
+        now = run(&mut view, now, 2000);
+        assert!(housing_is_clear(&mut view, now));
+        view.start_timer(Duration::from_secs(1), now);
+        view.pointer(PointerEvent::Left, now);
+        now = run(&mut view, now, 2000);
+        assert!(housing_is_clear(&mut view, now));
     }
 
     #[test]
