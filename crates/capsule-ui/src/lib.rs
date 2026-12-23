@@ -447,15 +447,16 @@ impl IslandView {
     }
 
     fn click(&mut self, control: Option<Control>, now: Instant) -> Option<MediaCommand> {
+        // The pill answers even when there has never been a session.
+        if control == Some(Control::Pill) {
+            self.open(now);
+            return None;
+        }
         let media = self.model.media.as_ref()?;
         match control? {
             Control::Previous if media.can_previous => Some(MediaCommand::Previous),
             Control::Next if media.can_next => Some(MediaCommand::Next),
             Control::Toggle => self.model.toggle(now_ms()),
-            Control::Pill => {
-                self.open(now);
-                None
-            }
             _ => None,
         }
     }
@@ -583,6 +584,18 @@ mod tests {
         paused.playing = false;
         view.set_media(Some(paused), now);
         let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn clicking_the_idle_pill_says_nothing_is_playing() {
+        let now = Instant::now();
+        let mut view = view(now);
+        click(&mut view, 210.0, 20.0, now);
+        let now = run(&mut view, now, 800);
+        assert_eq!(view.width.target, 150.0);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.width.value, 58.0);
         assert_eq!(view.next_frame(now), NextFrame::Idle);
     }
 
