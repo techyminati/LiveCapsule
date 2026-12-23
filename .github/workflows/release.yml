@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: draft release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: livecapsule-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create draft release
+        working-directory: dist
+        run: |
+          gh release create "$TAG" --draft --verify-tag \
+            --title "LiveCapsule $TAG" --generate-notes \
+            -- *

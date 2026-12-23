@@ -1,0 +1,115 @@
+<!--
+  SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+  © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+  Licensed under the CipherOS License 2.0. See the LICENSE file.
+-->
+
+# Installing LiveCapsule
+
+Each CI run and each draft release contains the files below. Check the file names against the
+version you downloaded. `VERSION` is the version in `Cargo.toml`.
+
+| Platform | File | Contents |
+| --- | --- | --- |
+| Linux x64 | `livecapsule-VERSION-linux-x64.tar.gz` | Binary, desktop entry, icon, licenses |
+| Linux x64 | `livecapsule_VERSION_amd64.deb` | Debian or Ubuntu package |
+| Linux arm64 | `livecapsule-VERSION-linux-arm64.tar.gz` | Binary, desktop entry, icon, licenses |
+| Linux arm64 | `livecapsule_VERSION_arm64.deb` | Debian or Ubuntu package |
+| Windows x64 | `livecapsule-VERSION-windows-x64.zip` | `livecapsule.exe`, README, licenses |
+| Windows arm64 | `livecapsule-VERSION-windows-arm64.zip` | `livecapsule.exe`, README, licenses |
+| macOS | `livecapsule-VERSION-macos-universal.zip` | `LiveCapsule.app`, Intel and Apple silicon |
+| Arch Linux | `livecapsule-VERSION-1-ARCH.pkg.tar.zst` | Built from the checkout, see below |
+
+Verify a download against `SHA256SUMS` from the same release:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+## Windows
+
+1. Unzip the archive. The archive contains `livecapsule.exe`.
+2. Run `livecapsule.exe`. The build is not signed with a paid certificate, so SmartScreen may
+   warn you. Choose More info, then Run anyway.
+
+The Windows build reads media through the system media transport controls, which requires
+Windows 10 version 1809 or later.
+
+## macOS
+
+1. Unzip the archive and move `LiveCapsule.app` to `/Applications` if you want.
+2. Open it. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first open. Control-click
+   the app and choose Open, or open System Settings, Privacy & Security, and allow it.
+   On some macOS versions you may need to run `xattr -dr com.apple.quarantine LiveCapsule.app` in
+   Terminal first.
+
+LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the island and its
+tray menu. The minimum version is macOS 10.15.
+
+## Linux, Debian and Ubuntu
+
+```sh
+sudo apt install ./livecapsule_VERSION_amd64.deb
+```
+
+Use `arm64` in the name on arm64 machines. The package depends on `libc6` and recommends `curl`
+(album art) and `upower` (battery). `apt` installs the recommended packages unless you pass
+`--no-install-recommends`.
+
+The package installs:
+
+- `/usr/bin/livecapsule`
+- `/usr/share/applications/livecapsule.desktop`
+- `/usr/share/icons/hicolor/1024x1024/apps/livecapsule.png`
+- `/usr/share/doc/livecapsule/` with the CipherOS License 2.0 and the Inter font license
+
+## Linux, other distributions
+
+Extract the tarball and run the binary:
+
+```sh
+tar -xzf livecapsule-VERSION-linux-x64.tar.gz
+./livecapsule-VERSION-linux-x64/livecapsule
+```
+
+Copy `livecapsule` to a directory on your `PATH`, for example `~/.local/bin`, to run it from
+anywhere. Install `curl` and `upower` through your package manager for album art and battery.
+
+## Arch Linux
+
+The Arch package is built from a checkout of the repository. It is not a binary download.
+
+```sh
+git clone <repository URL> livecapsule
+cd livecapsule/packaging/arch
+makepkg -si
+```
+
+`makepkg` needs the `cargo` package listed in makedepends. It writes its work into
+`packaging/arch/src` and `packaging/arch/pkg`, and the build uses the repository's `target`
+directory. Remove those directories when you are done.
+The package supports `x86_64` and `aarch64`. CI builds the `x86_64` package.
+
+## Licenses
+
+The CipherOS License 2.0, for LiveCapsule, is in `LICENSE`. The Inter font is under the SIL Open Font License
+1.1, in `Inter-OFL.txt`. Both files are included in every package.
+
+## Building the packages yourself
+
+Build the binary first:
+
+```sh
+cargo build --release --locked -p livecapsule
+```
+
+Then run the package scripts. They take the binary, the architecture or the bundle name, and the
+version:
+
+```sh
+scripts/bundle-macos.sh target/release/livecapsule 0.1.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 0.1.0 dist
+```
+
+`bundle-macos.sh` must run on macOS. It uses `PlistBuddy`, `plutil` and `codesign`. `bundle-deb.sh`
+needs `dpkg-deb`.
