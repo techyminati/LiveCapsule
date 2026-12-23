@@ -538,7 +538,7 @@ fn bars(time: f32, activity: f32) -> [f32; 6] {
         let swing = 0.62
             + 0.26 * (time * (7.1 + i as f32 * 0.6) + phase).sin()
             + 0.18 * (time * (4.3 - i as f32 * 0.3) + phase * 2.3).sin();
-        let moving = (swing * (0.55 + 0.45 * *height)).clamp(0.18, 1.0);
+        let moving = (swing * (0.3 + 0.85 * *height)).clamp(0.18, 1.0);
         *height += (moving - *height) * activity;
     }
     heights
