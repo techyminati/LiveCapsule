@@ -224,8 +224,9 @@ impl Painter {
         {
             self.layer = Pixmap::new(width, height);
         }
-        self.shared(&mut target, frame, shape, grown, &path, ts);
+        // The travelling artwork stays above content that is still arriving.
         self.card(&mut target, frame, shape, &path, ts);
+        self.shared(&mut target, frame, shape, grown, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
     }
 
