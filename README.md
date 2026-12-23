@@ -8,9 +8,7 @@
 
 # LiveCapsule
 
-LiveCapsule puts a Dynamic Island style pill at the top of your laptop screen. It's inspired by the one on
-the MacBook Pro with the PROLED XDR Display, and it runs on the laptops that didn't get one: Windows,
-Linux and other Macs.
+LiveCapsule puts a small black pill at the top of your laptop screen. It runs on Windows, Linux and Mac.
 
 Most of the time it just sits there. Play a song and it grows a bit to show the cover. Click it and you
 get the full player. Move your mouse away and it shrinks back.
@@ -89,7 +87,11 @@ colors and motion are written down in the [design notes](docs/DESIGN.md).
 - Timers pause while your laptop sleeps, so they end late by that much.
 - On X11 the pill stays on top of fullscreen apps. You can hide it from the tray menu.
 
-LiveCapsule is a separate project. Apple didn't make it and has nothing to do with it.
+## Where the idea came from
+
+The pill is inspired by the Dynamic Island on the MacBook Pro with the PROLED XDR Display. LiveCapsule
+brings that style to the laptops that didn't get one. It's a separate project, and Apple has nothing to
+do with it.
 
 ## License
 
