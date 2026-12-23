@@ -2,8 +2,647 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-use capsule_core::BuildIsland;
+//! A borderless, non-activating `NSPanel` over the menu bar. Everything runs on
+//! the main thread; other threads only reach it through the main queue.
 
-pub fn run(_build: BuildIsland) -> Result<(), String> {
-    Err("not implemented".into())
+use block2::RcBlock;
+use capsule_core::{
+    BuildIsland, Canvas, Flow, Island, NextFrame, PointerEvent, Waker, WINDOW_HEIGHT, WINDOW_WIDTH,
+};
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSPanel, NSScreen, NSStatusWindowLevel,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceDidWakeNotification,
+};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{
+    kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+    CGImageAlphaInfo,
+};
+use objc2_foundation::{
+    NSEdgeInsets, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
+    NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
+};
+use objc2_quartz_core::{CADisplayLink, CALayer, CATransaction};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+thread_local! {
+    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+define_class!(
+    // SAFETY: NSPanel allows subclassing and this type has no Drop impl.
+    #[unsafe(super(NSPanel, NSWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiveCapsulePanel"]
+    struct Panel;
+
+    impl Panel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            false
+        }
+
+        // AppKit would otherwise push the window down below the menu bar.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSView allows subclassing and this type has no Drop impl.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiveCapsuleView"]
+    struct View;
+
+    impl View {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            with_host(|host| host.button(true));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            with_host(|host| host.button(false));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, _event: &NSEvent) {
+            with_host(Host::update);
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _event: &NSEvent) {
+            with_host(Host::update);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            with_host(Host::update);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            with_host(Host::update);
+        }
+
+        // Arrives synchronously from inside setFrame, so handle it later.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing_changed(&self) {
+            later(Host::reposition);
+        }
+
+        #[unsafe(method(displayFrame:))]
+        fn display_frame(&self, _link: &CADisplayLink) {
+            with_host(Host::frame);
+        }
+    }
+);
+
+/// Runs `f` unless the host is gone or already busy further up the stack.
+fn with_host(f: impl FnOnce(&mut Host)) {
+    autoreleasepool(|_| {
+        HOST.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some(host) = slot.as_mut() {
+                    f(host);
+                }
+            }
+        });
+    });
+}
+
+/// Queues `f` on the main thread. Callable from any thread.
+fn later(f: impl Fn(&mut Host) + Send + 'static) {
+    let block = RcBlock::new(move || with_host(&f));
+    // SAFETY: the block only captures `f`, which is Send.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
+
+fn waker() -> Waker {
+    let pending = Arc::new(AtomicBool::new(false));
+    Arc::new(move || {
+        if !pending.swap(true, Ordering::AcqRel) {
+            let pending = pending.clone();
+            later(move |host| {
+                pending.store(false, Ordering::Release);
+                host.wake();
+            });
+        }
+    })
+}
+
+pub fn run(build: BuildIsland) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("the window must run on the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+
+    let island = build(waker());
+    let mut host = Host::new(mtm, island)?;
+    host.reposition();
+    host.panel.orderFrontRegardless();
+    let monitors = monitor_pointer();
+    let observers = observe_displays();
+    HOST.with(|cell| *cell.borrow_mut() = Some(host));
+    with_host(Host::update);
+
+    app.run();
+
+    for monitor in monitors {
+        // SAFETY: each object came from an addMonitor call and is removed once.
+        unsafe { NSEvent::removeMonitor(&monitor) };
+    }
+    for (center, observer) in observers {
+        // SAFETY: the object is the observer token this center returned.
+        unsafe { center.removeObserver((*observer).as_ref()) };
+    }
+    let host = HOST.with(|cell| cell.borrow_mut().take());
+    if let Some(mut host) = host {
+        host.pace(Pace::Idle);
+        if let Some(link) = host.link.take() {
+            link.invalidate();
+        }
+        host.panel.orderOut(None);
+    }
+    Ok(())
+}
+
+/// Mouse-moved monitors need no Accessibility permission, unlike key monitors.
+fn monitor_pointer() -> Vec<Retained<AnyObject>> {
+    let mask = NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged;
+    let global = RcBlock::new(|_: NonNull<NSEvent>| with_host(Host::update));
+    let local = RcBlock::new(|event: NonNull<NSEvent>| {
+        with_host(Host::update);
+        event.as_ptr()
+    });
+    let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global);
+    // SAFETY: the block returns the event it was given, which is valid.
+    let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+    global.into_iter().chain(local).collect()
+}
+
+type Observer = (
+    Retained<NSNotificationCenter>,
+    Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
+);
+
+fn observe_displays() -> Vec<Observer> {
+    let observe = |center: Retained<NSNotificationCenter>, name: &NSNotificationName| {
+        let block = RcBlock::new(|_: NonNull<NSNotification>| {
+            later(|host| {
+                host.reposition();
+                host.frame();
+            });
+        });
+        // SAFETY: the block captures nothing, so it may run on any thread.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        (center, token)
+    };
+    // SAFETY: AppKit's notification name constants are always initialized.
+    let (screens, woke) = unsafe {
+        (
+            NSApplicationDidChangeScreenParametersNotification,
+            NSWorkspaceDidWakeNotification,
+        )
+    };
+    vec![
+        observe(NSNotificationCenter::defaultCenter(), screens),
+        observe(NSWorkspace::sharedWorkspace().notificationCenter(), woke),
+    ]
+}
+
+/// What is currently scheduled to produce the next frame.
+enum Pace {
+    Idle,
+    /// The display link, on macOS 14 and later.
+    Link,
+    /// A repeating timer at the refresh rate, before macOS 14.
+    Ticking(Retained<NSTimer>),
+    Once(Instant, Retained<NSTimer>),
+}
+
+struct Host {
+    mtm: MainThreadMarker,
+    island: Box<dyn Island>,
+    panel: Retained<Panel>,
+    layer: Retained<CALayer>,
+    link: Option<Retained<CADisplayLink>>,
+    pace: Pace,
+    surface: Surface,
+    scale: f64,
+    /// Whether the island was last told the pointer is over it.
+    inside: bool,
+    pressed: bool,
+    last_move: (f32, f32),
+    exiting: bool,
+}
+
+impl Host {
+    fn new(mtm: MainThreadMarker, island: Box<dyn Island>) -> Result<Self, String> {
+        let size = NSSize::new(WINDOW_WIDTH.into(), WINDOW_HEIGHT.into());
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), size);
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        // SAFETY: the designated NSPanel initializer, on a fresh allocation.
+        let panel: Retained<Panel> = unsafe {
+            msg_send![
+                Panel::alloc(mtm),
+                initWithContentRect: bounds,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        };
+        // SAFETY: the window is owned by `Retained`, so closing must not release it.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setHidesOnDeactivate(false);
+        panel.setLevel(NSStatusWindowLevel);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        panel.setAcceptsMouseMovedEvents(true);
+        panel.setIgnoresMouseEvents(true);
+
+        // SAFETY: plain NSView initializer on a fresh allocation.
+        let view: Retained<View> = unsafe { msg_send![View::alloc(mtm), initWithFrame: bounds] };
+        let layer = CALayer::new();
+        // Setting the layer before wantsLayer makes the view host it.
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        let options = NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::ActiveAlways
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the owner is the view, which implements the tracking methods.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                mtm.alloc(),
+                bounds,
+                options,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+        panel.setContentView(Some(&view));
+
+        let link = view
+            .respondsToSelector(sel!(displayLinkWithTarget:selector:))
+            .then(|| {
+                // SAFETY: the view implements `displayFrame:` taking the link.
+                let link =
+                    unsafe { view.displayLinkWithTarget_selector(&view, sel!(displayFrame:)) };
+                link.setPaused(true);
+                // SAFETY: the current run loop and a system mode constant.
+                unsafe {
+                    link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes)
+                };
+                link
+            });
+
+        Ok(Self {
+            mtm,
+            island,
+            panel,
+            layer,
+            link,
+            pace: Pace::Idle,
+            surface: Surface::new()?,
+            scale: 0.0,
+            inside: false,
+            pressed: false,
+            last_move: (f32::NAN, f32::NAN),
+            exiting: false,
+        })
+    }
+
+    /// Centers the window at the top of the primary display, below any notch.
+    fn reposition(&mut self) {
+        let screens = NSScreen::screens(self.mtm);
+        // The first screen is the one with the menu bar.
+        let Some(screen) = screens.firstObject() else {
+            return;
+        };
+        let frame = screen.frame();
+        let inset = if screen.respondsToSelector(sel!(safeAreaInsets)) {
+            let insets: NSEdgeInsets = screen.safeAreaInsets();
+            insets.top.max(0.0)
+        } else {
+            0.0
+        };
+        let width = f64::from(WINDOW_WIDTH);
+        let height = f64::from(WINDOW_HEIGHT);
+        let origin = NSPoint::new(
+            (frame.origin.x + (frame.size.width - width) / 2.0).round(),
+            frame.origin.y + frame.size.height - inset - height,
+        );
+        self.panel
+            .setFrame_display(NSRect::new(origin, NSSize::new(width, height)), false);
+        let scale = screen.backingScaleFactor();
+        if scale != self.scale {
+            self.scale = scale;
+            self.layer.setContentsScale(scale);
+            self.frame();
+        }
+        self.update();
+    }
+
+    fn wake(&mut self) {
+        if self.island.wake(Instant::now()) == Flow::Exit {
+            self.exit();
+            return;
+        }
+        self.update();
+    }
+
+    fn exit(&mut self) {
+        self.exiting = true;
+        self.pace(Pace::Idle);
+        let app = NSApplication::sharedApplication(self.mtm);
+        app.stop(None);
+        // `stop` takes effect only after an event, so post an empty one.
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        );
+        if let Some(event) = event {
+            app.postEvent_atStart(&event, true);
+        }
+    }
+
+    /// Draws one frame and schedules whatever follows it.
+    fn frame(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.surface
+            .draw(self.island.as_mut(), self.scale, &self.layer);
+        self.update();
+    }
+
+    /// Re-reads what the island wants after anything that may have changed it.
+    fn update(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.sync_pointer();
+        let now = Instant::now();
+        let next = self.island.next_frame(now);
+        match next {
+            NextFrame::Idle => self.pace(Pace::Idle),
+            NextFrame::Now => self.animate(),
+            NextFrame::At(at) => {
+                if !matches!(self.pace, Pace::Once(current, _) if current == at) {
+                    let delay = at.saturating_duration_since(now).as_secs_f64();
+                    let timer = timer(delay, false);
+                    self.pace(Pace::Once(at, timer));
+                }
+            }
+        }
+    }
+
+    fn animate(&mut self) {
+        match (&self.pace, &self.link) {
+            (Pace::Link | Pace::Ticking(_), _) => {}
+            (_, Some(link)) => {
+                link.setPaused(false);
+                self.pace = Pace::Link;
+            }
+            (_, None) => {
+                let timer = timer(1.0 / self.refresh_rate(), true);
+                self.pace(Pace::Ticking(timer));
+            }
+        }
+    }
+
+    fn refresh_rate(&self) -> f64 {
+        match self.panel.screen() {
+            Some(screen) if screen.respondsToSelector(sel!(maximumFramesPerSecond)) => {
+                screen.maximumFramesPerSecond().max(60) as f64
+            }
+            _ => 60.0,
+        }
+    }
+
+    /// Replaces the schedule, cancelling the old one.
+    fn pace(&mut self, pace: Pace) {
+        match std::mem::replace(&mut self.pace, pace) {
+            Pace::Link => {
+                if let Some(link) = &self.link {
+                    link.setPaused(true);
+                }
+            }
+            Pace::Ticking(timer) | Pace::Once(_, timer) => timer.invalidate(),
+            Pace::Idle => {}
+        }
+    }
+
+    /// Makes the window click-through or not, and tells the island about movement.
+    fn sync_pointer(&mut self) {
+        let (x, y) = self.pointer_position();
+        let region = self.island.hit_region();
+        let over = region.width > 0.0 && region.height > 0.0 && region.contains(x, y);
+        let wanted = over || self.pressed;
+        if self.panel.ignoresMouseEvents() == wanted {
+            self.panel.setIgnoresMouseEvents(!wanted);
+        }
+        if wanted {
+            if !self.inside || self.last_move != (x, y) {
+                self.inside = true;
+                self.last_move = (x, y);
+                self.island
+                    .pointer(PointerEvent::Moved { x, y }, Instant::now());
+            }
+        } else if self.inside {
+            self.inside = false;
+            self.island.pointer(PointerEvent::Left, Instant::now());
+        }
+    }
+
+    fn pointer_position(&self) -> (f32, f32) {
+        let mouse = NSEvent::mouseLocation();
+        let frame = self.panel.frame();
+        (
+            (mouse.x - frame.origin.x) as f32,
+            (frame.origin.y + frame.size.height - mouse.y) as f32,
+        )
+    }
+
+    fn button(&mut self, down: bool) {
+        if self.exiting || self.pressed == down {
+            return;
+        }
+        let (x, y) = self.pointer_position();
+        // A click can arrive before any movement was seen.
+        self.sync_pointer();
+        self.pressed = down;
+        let event = if down {
+            PointerEvent::Down { x, y }
+        } else {
+            PointerEvent::Up { x, y }
+        };
+        self.island.pointer(event, Instant::now());
+        self.update();
+    }
+}
+
+fn timer(delay: f64, repeats: bool) -> Retained<NSTimer> {
+    let block = RcBlock::new(move |_: NonNull<NSTimer>| {
+        with_host(|host| {
+            // A fired one-shot is spent, even if the island asks for the same instant.
+            if !repeats {
+                host.pace = Pace::Idle;
+            }
+            host.frame();
+        });
+    });
+    // SAFETY: the block captures only a bool, and the timer runs on this thread.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(delay, repeats, &block);
+        // Common modes keep animating while the tray menu is open.
+        NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        timer
+    }
+}
+
+/// Pixel buffers lent to Core Graphics and returned when it is done with them.
+type Pool = Arc<Mutex<Vec<Vec<u8>>>>;
+
+struct Lease {
+    pixels: Vec<u8>,
+    pool: Pool,
+}
+
+struct Surface {
+    pool: Pool,
+    srgb: CFRetained<CGColorSpace>,
+}
+
+impl Surface {
+    fn new() -> Result<Self, String> {
+        // SAFETY: a system color space name constant.
+        let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
+            .ok_or("sRGB color space unavailable")?;
+        Ok(Self {
+            pool: Pool::default(),
+            srgb,
+        })
+    }
+
+    fn draw(&mut self, island: &mut dyn Island, scale: f64, layer: &CALayer) {
+        let width = (f64::from(WINDOW_WIDTH) * scale).round() as usize;
+        let height = (f64::from(WINDOW_HEIGHT) * scale).round() as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mut pixels = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default();
+        pixels.resize(width * height * 4, 0);
+        island.draw(
+            &mut Canvas {
+                width: width as u32,
+                height: height as u32,
+                scale: scale as f32,
+                pixels: &mut pixels,
+            },
+            Instant::now(),
+        );
+        let Some(image) = self.image(pixels, width, height) else {
+            log::warn!("could not create a frame image");
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: CGImage is a documented type for layer contents.
+        unsafe { layer.setContents(Some(AsRef::<AnyObject>::as_ref(&*image))) };
+        CATransaction::commit();
+    }
+
+    fn image(&self, pixels: Vec<u8>, width: usize, height: usize) -> Option<CFRetained<CGImage>> {
+        let lease = Box::into_raw(Box::new(Lease {
+            pixels,
+            pool: self.pool.clone(),
+        }));
+        // SAFETY: `lease` is live until `release` frees it, and its pixels are
+        // neither moved nor written while Core Graphics holds them.
+        let provider = unsafe {
+            let data = (*lease).pixels.as_ptr().cast::<c_void>();
+            let size = (*lease).pixels.len();
+            CGDataProvider::with_data(lease.cast(), data, size, Some(release))
+        };
+        let Some(provider) = provider else {
+            // SAFETY: no provider was made, so `release` will never run.
+            drop(unsafe { Box::from_raw(lease) });
+            return None;
+        };
+        // SAFETY: the provider holds exactly `width * 4 * height` bytes.
+        unsafe {
+            CGImage::new(
+                width,
+                height,
+                8,
+                32,
+                width * 4,
+                Some(&self.srgb),
+                CGBitmapInfo(CGImageAlphaInfo::PremultipliedLast.0),
+                Some(&provider),
+                std::ptr::null(),
+                false,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }
+    }
+}
+
+/// Called once by Core Graphics, possibly off the main thread.
+unsafe extern "C-unwind" fn release(info: *mut c_void, _data: NonNull<c_void>, _size: usize) {
+    // SAFETY: `info` is the `Lease` boxed in `Surface::image`.
+    let lease = unsafe { Box::from_raw(info.cast::<Lease>()) };
+    let mut pool = lease.pool.lock().unwrap_or_else(PoisonError::into_inner);
+    // Two frames are ever in flight; more would only be left from a scale change.
+    if pool.len() < 3 {
+        pool.push(lease.pixels);
+    }
 }
