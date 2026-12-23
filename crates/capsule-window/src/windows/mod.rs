@@ -127,17 +127,14 @@ fn event_loop(
                 let _ = unsafe { ShowWindow(window.hwnd, SW_SHOWNOACTIVATE) };
             }
             shared.region.set(island.hit_region());
-            not_before = now;
+            // A floor under the frame interval, so a moment already in the past
+            // cannot turn into a busy loop.
+            not_before = now + screen.frame.mul_f32(0.75);
             if island.next_frame(Instant::now()) == NextFrame::Now {
                 // SAFETY: blocks until the compositor's next pass.
-                let synced = unsafe { DwmFlush() }.is_ok();
-                // A flush can return early (display off, remote session), so
-                // keep a floor under the frame interval either way.
-                not_before += if synced {
-                    screen.frame.mul_f32(0.75)
-                } else {
-                    screen.frame
-                };
+                if unsafe { DwmFlush() }.is_err() {
+                    not_before = now + screen.frame;
+                }
             }
         }
         screen.sync_pointer(window, &mut tracker, island);

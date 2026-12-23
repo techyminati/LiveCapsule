@@ -192,9 +192,10 @@ fn handle(
         WM_LBUTTONDOWN => {
             let (x, y) = client();
             if shared.region.get().contains(x, y) {
-                shared.pressed.set(true);
                 // SAFETY: captures the mouse for our own window.
                 unsafe { SetCapture(hwnd) };
+                // Set afterwards: taking capture can send WM_CAPTURECHANGED.
+                shared.pressed.set(true);
                 shared.push(Input::Down { x, y });
             }
         }
