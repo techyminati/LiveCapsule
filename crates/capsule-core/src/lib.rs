@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+// © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+// Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+//! Types shared by the platform backends, the Tauri shell, and (mirrored in
+//! `ui/src/contract.ts`) the interface. This crate has no platform code.
+
+use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A snapshot of the active media session.
+///
+/// Backends send a new snapshot only when something a person could notice
+/// changes. Ordinary playback progress is not a change: the UI extrapolates
+/// from `position_ms`, `position_at_ms`, and `rate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlaying {
+    /// Changes whenever the track changes. Opaque to the UI.
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Human-readable name of the player, such as "Spotify". May be empty.
+    pub source: String,
+    /// `data:` or `https:` URL, or `None` when the player offers no artwork.
+    pub artwork: Option<String>,
+    /// `None` for live streams and players that do not report a duration.
+    pub duration_ms: Option<u64>,
+    pub position_ms: u64,
+    /// Unix epoch milliseconds at which `position_ms` was true.
+    pub position_at_ms: u64,
+    pub playing: bool,
+    pub rate: f64,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_seek: bool,
+}
+
+impl NowPlaying {
+    /// Where playback is at `now_ms`, clamped to the duration.
+    pub fn position_at(&self, now_ms: u64) -> u64 {
+        let elapsed = if self.playing {
+            (now_ms.saturating_sub(self.position_at_ms) as f64 * self.rate.max(0.0)) as u64
+        } else {
+            0
+        };
+        let position = self.position_ms.saturating_add(elapsed);
+        self.duration_ms.map_or(position, |d| position.min(d))
+    }
+
+    /// True when `next` differs from `self` in a way the UI must hear about.
+    /// Position drift under 1.5 s is treated as normal playback.
+    pub fn differs_from(&self, next: &NowPlaying) -> bool {
+        let same = self.track_id == next.track_id
+            && self.title == next.title
+            && self.artist == next.artist
+            && self.album == next.album
+            && self.source == next.source
+            && self.artwork == next.artwork
+            && self.duration_ms == next.duration_ms
+            && self.playing == next.playing
+            && self.rate == next.rate
+            && self.can_next == next.can_next
+            && self.can_previous == next.can_previous
+            && self.can_seek == next.can_seek;
+        !same
+            || self
+                .position_at(next.position_at_ms)
+                .abs_diff(next.position_ms)
+                > 1_500
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerState {
+    pub percent: u8,
+    pub plugged_in: bool,
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MediaCommand {
+    Toggle,
+    Next,
+    Previous,
+    Seek { position_ms: u64 },
+}
+
+/// What a platform backend reports to the shell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlatformEvent {
+    /// `None` when no player has a session.
+    Media(Option<NowPlaying>),
+    /// `None` on machines with no battery.
+    Power(Option<PowerState>),
+}
+
+/// Sends commands to whichever player is currently active.
+pub trait MediaController: Send + Sync {
+    fn send(&self, command: MediaCommand) -> Result<(), String>;
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> NowPlaying {
+        NowPlaying {
+            track_id: "a".into(),
+            title: "Going to Babble On".into(),
+            artist: "The Strokes".into(),
+            album: String::new(),
+            source: "Music".into(),
+            artwork: None,
+            duration_ms: Some(246_000),
+            position_ms: 155_000,
+            position_at_ms: 1_000,
+            playing: true,
+            rate: 1.0,
+            can_next: true,
+            can_previous: true,
+            can_seek: true,
+        }
+    }
+
+    #[test]
+    fn position_advances_only_while_playing_and_clamps() {
+        let mut t = track();
+        assert_eq!(t.position_at(3_000), 157_000);
+        assert_eq!(t.position_at(10_000_000), 246_000);
+        t.playing = false;
+        assert_eq!(t.position_at(3_000), 155_000);
+    }
+
+    #[test]
+    fn normal_progress_is_not_a_change_but_a_seek_is() {
+        let t = track();
+        let mut next = track();
+        next.position_at_ms = 6_000;
+        next.position_ms = 160_200;
+        assert!(!t.differs_from(&next));
+        next.position_ms = 30_000;
+        assert!(t.differs_from(&next));
+    }
+
+    #[test]
+    fn commands_use_the_wire_format_the_ui_sends() {
+        let c: MediaCommand = serde_json::from_str(r#"{"type":"seek","positionMs":5}"#).unwrap();
+        assert_eq!(c, MediaCommand::Seek { position_ms: 5 });
+        let c: MediaCommand = serde_json::from_str(r#"{"type":"toggle"}"#).unwrap();
+        assert_eq!(c, MediaCommand::Toggle);
+    }
+}

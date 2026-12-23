@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+// © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+// Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+//! Media-session and battery backends, one module per operating system.
+//!
+//! Each `media::spawn` and `power::spawn` starts its own background thread,
+//! sends an initial event promptly, then sends only on change. Backends never
+//! panic on missing services: they log and report `None`.
+
+use capsule_core::{MediaController, PlatformEvent};
+use std::sync::{mpsc::Sender, Arc};
+
+#[cfg(target_os = "linux")]
+#[path = "linux/mod.rs"]
+mod os;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod os;
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod os;
+
+/// Starts every backend for this platform.
+pub fn spawn(events: Sender<PlatformEvent>) -> Arc<dyn MediaController> {
+    os::power::spawn(events.clone());
+    os::media::spawn(events)
+}

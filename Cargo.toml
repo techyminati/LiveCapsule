@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[workspace]
+resolver = "2"
+members = ["crates/capsule-core", "crates/capsule-platform", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-CipherOS-2.0"
+authors = ["Aryan Sinha <techyminati@outlook.com>"]
+
+[workspace.dependencies]
+capsule-core = { path = "crates/capsule-core" }
+capsule-platform = { path = "crates/capsule-platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
