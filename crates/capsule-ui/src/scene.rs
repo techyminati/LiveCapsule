@@ -17,7 +17,7 @@ use tiny_skia::{FillRule, GradientStop, Paint, PathBuilder, Point, RadialGradien
 
 pub const TOP: f32 = 6.0;
 pub const EXPANDED: (f32, f32) = (309.0, 164.0);
-const EXPANDED_RADIUS: f32 = 38.0;
+const EXPANDED_RADIUS: f32 = 33.0;
 
 /// Transport glyph centers from the card's top-left corner.
 pub const PREVIOUS: (f32, f32) = (73.0, 131.0);
@@ -270,7 +270,7 @@ impl Painter {
             Rect::new(shape.x + 269.0, shape.y + 38.0, 18.0, 12.0),
             grown,
         );
-        let radius = lerp(5.0, 12.0, grown);
+        let radius = lerp(4.5, 10.0, grown);
         self.layered(canvas, frame.media_alpha, 0.0, clip, ts, |_, layer| {
             let mut accent = frame.track.accent();
             if let Some(old) = frame.previous_track.as_ref() {
@@ -473,7 +473,7 @@ fn progress(
     let elapsed = frame.position_ms.min(duration) / 1000;
     text.draw(canvas, &clock(elapsed), &style, x + 17.0, y, None, ts);
     let remaining = format!("\u{2212}{}", clock(duration / 1000 - elapsed));
-    let start = x + EXPANDED.0 - 17.0 - text.measure(&remaining, &style);
+    let start = x + EXPANDED.0 - 19.0 - text.measure(&remaining, &style);
     text.draw(canvas, &remaining, &style, start, y, None, ts);
 }
 

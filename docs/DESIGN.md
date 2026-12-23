@@ -16,7 +16,7 @@ All values are logical pixels. They were measured from the reference photos.
 | | Idle | Compact | Expanded |
 | --- | --- | --- | --- |
 | Size | 58 x 30 | 118 x 30 | 309 x 164 |
-| Corner radius | 15 (capsule) | 15 (capsule) | 38, continuous (superellipse-like) |
+| Corner radius | 15 (capsule) | 15 (capsule) | 33, continuous (superellipse-like) |
 | Shown when | Nothing is playing | A media session exists | The person clicks the compact pill |
 
 - Top gap: 6 from the screen edge in every presentation. The island grows down and out from its top center.
@@ -26,7 +26,7 @@ All values are logical pixels. They were measured from the reference photos.
 
 ## Compact
 
-- Artwork: 18 x 18, radius 5, 10 from the left edge, vertically centered.
+- Artwork: 18 x 18, radius 4.5, 10 from the left edge, vertically centered.
 - Waveform: 15 x 12, 10.5 from the right edge, vertically centered. Six round-capped bars, 1.6 wide,
   1.0 gap. Resting heights `4 8 12 12 8 4` form a diamond. Colored with the artwork's accent.
 - Lens at x = 73.
@@ -37,13 +37,13 @@ Coordinates are from the card's top-left corner.
 
 | Element | Geometry | Style |
 | --- | --- | --- |
-| Artwork | 17, 17, 54 x 54, radius 12 | cover fit |
+| Artwork | 17, 17, 54 x 54, radius 10 | cover fit |
 | Title | left 82, center y 45.5, max right 258 | 14.5 px / 700, `#fff`, tracking -0.01em |
 | Artist | left 82, center y 63 | 14.5 px / 400, `#8e8e93` |
 | Waveform | 269, center y 44, 18 x 12 | accent color, 6 bars |
 | Elapsed | left 17, center y 92 | 11.5 px / 500, tabular, `#98989d` |
 | Progress | left 51, right 58, center y 92, 5.5 tall, full radius | track `rgba(255,255,255,.12)`, fill `#808080` |
-| Remaining | right 17, center y 92 | as elapsed, prefixed with U+2212 minus |
+| Remaining | right 19, center y 92 | as elapsed, prefixed with U+2212 minus |
 | Previous | center 73, 131 | 30 x 17 glyph, `#dcdcdc` |
 | Play / Pause | center 154, 131 | 22 x 30 glyph, `#dcdcdc` |
 | Next | center 235, 131 | 30 x 17 glyph, `#dcdcdc` |
