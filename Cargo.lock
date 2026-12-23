@@ -309,6 +309,7 @@ dependencies = [
  "base64",
  "capsule-core",
  "capsule-mediaremote",
+ "libc",
  "log",
  "objc2-foundation",
  "percent-encoding",
