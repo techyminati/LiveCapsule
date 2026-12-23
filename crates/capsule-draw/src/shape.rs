@@ -209,7 +209,7 @@ fn blur_content(pixels: &mut [PremultipliedColorU8], w: usize, h: usize, sigma: 
         }
     }
     box_blur(&mut crop, cw, ch, sigma);
-    let mut src = crop.chunks_exact(4);
+    let mut src = crop.as_chunks::<4>().0.iter();
     for row in pixels.chunks_exact_mut(w).skip(y0).take(ch) {
         for (dst, s) in row[x0..x1].iter_mut().zip(&mut src) {
             let a = s[3];
