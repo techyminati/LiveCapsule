@@ -147,10 +147,13 @@ fn waker() -> Waker {
     Arc::new(move || {
         if !pending.swap(true, Ordering::AcqRel) {
             let pending = pending.clone();
-            later(move |host| {
+            let block = RcBlock::new(move || {
+                // Cleared even if the host is busy, or no later wake would arrive.
                 pending.store(false, Ordering::Release);
-                host.wake();
+                with_host(Host::wake);
             });
+            // SAFETY: the block only captures an Arc<AtomicBool>, which is Send.
+            unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
         }
     })
 }
