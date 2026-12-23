@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+// © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+// Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+//! `render <out.png> <state> [scale]`: draws one state over a striped wallpaper.
+
+use capsule_core::*;
+use capsule_ui::IslandView;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as Area, Transform};
+
+const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle";
+
+fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgb.0, rgb.1, rgb.2, 255);
+    if let Some(area) = Area::from_xywh(x, y, w, h) {
+        pixmap.fill_rect(area, &paint, ts, None);
+    }
+}
+
+/// A rider under a blue sky, roughly, so the accent color has something to find.
+fn artwork() -> Option<Arc<[u8]>> {
+    let mut art = Pixmap::new(216, 216)?;
+    let id = Transform::identity();
+    art.fill(Color::from_rgba8(0x7d, 0x93, 0xc4, 255));
+    let mut ridge = PathBuilder::new();
+    ridge.move_to(0.0, 120.0);
+    ridge.line_to(70.0, 70.0);
+    ridge.line_to(130.0, 125.0);
+    ridge.line_to(216.0, 80.0);
+    ridge.line_to(216.0, 216.0);
+    ridge.line_to(0.0, 216.0);
+    ridge.close();
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(0x56, 0x63, 0x8a, 255);
+    art.fill_path(&ridge.finish()?, &paint, Default::default(), id, None);
+    block(&mut art, 0.0, 180.0, 216.0, 36.0, (0xb4, 0x4a, 0x3a), id);
+    block(&mut art, 45.0, 115.0, 115.0, 45.0, (0xe4, 0xdc, 0xcc), id);
+    block(&mut art, 148.0, 75.0, 30.0, 60.0, (0xe4, 0xdc, 0xcc), id);
+    for x in [52.0, 78.0, 130.0, 150.0] {
+        block(&mut art, x, 155.0, 10.0, 40.0, (0xd0, 0xc6, 0xb4), id);
+    }
+    block(&mut art, 92.0, 60.0, 28.0, 70.0, (0x96, 0x2f, 0x2a), id);
+    block(&mut art, 92.0, 38.0, 28.0, 24.0, (0xd8, 0xa8, 0x88), id);
+    block(&mut art, 78.0, 34.0, 56.0, 8.0, (0xee, 0xe6, 0xd6), id);
+    art.encode_png().ok().map(Arc::from)
+}
+
+fn track(state: &str) -> NowPlaying {
+    let long = state == "longtitle";
+    NowPlaying {
+        track_id: "babble".into(),
+        title: if long {
+            "Going to Babble On and On Until the Morning Comes".into()
+        } else {
+            "Going to Babble On".into()
+        },
+        artist: "The Strokes".into(),
+        album: String::new(),
+        source: "Music".into(),
+        artwork: artwork(),
+        duration_ms: Some(246_000),
+        position_ms: 155_000,
+        position_at_ms: now_ms(),
+        playing: state != "paused",
+        rate: 1.0,
+        can_next: true,
+        can_previous: true,
+        can_seek: true,
+    }
+}
+
+fn render(state: &str, scale: f32) -> Option<Pixmap> {
+    let (width, height) = (
+        (WINDOW_WIDTH * scale) as u32,
+        (WINDOW_HEIGHT * scale) as u32,
+    );
+    let mut island = Pixmap::new(width, height)?;
+    let mut now = Instant::now();
+    let mut view = IslandView::new(Settings::default(), false, now);
+    let mut run = |view: &mut IslandView, millis: u64| {
+        for _ in 0..millis / 16 {
+            now += Duration::from_millis(16);
+            let mut canvas = Canvas {
+                width,
+                height,
+                scale,
+                pixels: island.data_mut(),
+            };
+            view.draw(&mut canvas, now);
+        }
+        now
+    };
+    let start = run(&mut view, 16);
+    let power = |percent, plugged_in| {
+        Some(PowerState {
+            percent,
+            plugged_in,
+            charging: plugged_in,
+        })
+    };
+    let click = |view: &mut IslandView, at| {
+        view.pointer(PointerEvent::Down { x: 210.0, y: 20.0 }, at);
+        view.pointer(PointerEvent::Up { x: 210.0, y: 20.0 }, at);
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 40.0 }, at);
+    };
+    match state {
+        "idle" => {}
+        "charging" => {
+            view.set_power(power(64, false), start);
+            view.set_power(power(64, true), start);
+        }
+        "low" => view.set_power(power(20, false), start),
+        "empty" => click(&mut view, start),
+        _ => view.set_media(Some(track(state)), start),
+    }
+    let settled = run(&mut view, 1200);
+    if !matches!(state, "idle" | "compact" | "charging" | "low" | "empty") {
+        click(&mut view, settled);
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);
+        run(&mut view, if state == "expanding" { 128 } else { 900 });
+    }
+
+    let mut wallpaper = Pixmap::new(width, height)?;
+    let ts = Transform::from_scale(scale, scale);
+    for i in 0..WINDOW_WIDTH as u32 / 3 {
+        let wave = ((i as f32 * 1.7).sin() + (i as f32 * 0.43).sin()) * 0.25 + 0.5;
+        let mix = |a: f32, b: f32| (a + (b - a) * wave) as u8;
+        let rgb = (mix(122.0, 232.0), mix(150.0, 240.0), mix(184.0, 250.0));
+        block(
+            &mut wallpaper,
+            i as f32 * 3.0,
+            0.0,
+            3.0,
+            WINDOW_HEIGHT,
+            rgb,
+            ts,
+        );
+    }
+    let paint = PixmapPaint::default();
+    wallpaper.draw_pixmap(0, 0, island.as_ref(), &paint, Transform::identity(), None);
+    Some(wallpaper)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (Some(out), Some(state)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: render <out.png> <{STATES}> [scale]");
+        return ExitCode::FAILURE;
+    };
+    let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.0f32);
+    if !STATES.split(' ').any(|s| s == state) || !(0.5..=8.0).contains(&scale) {
+        eprintln!("unknown state or scale");
+        return ExitCode::FAILURE;
+    }
+    match render(state, scale).map(|p| p.save_png(out)) {
+        Some(Ok(())) => ExitCode::SUCCESS,
+        _ => {
+            eprintln!("could not write {out}");
+            ExitCode::FAILURE
+        }
+    }
+}

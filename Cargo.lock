@@ -338,6 +338,7 @@ dependencies = [
  "capsule-core",
  "capsule-draw",
  "log",
+ "tiny-skia",
 ]
 
 [[package]]
