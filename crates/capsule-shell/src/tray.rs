@@ -35,10 +35,25 @@ pub struct TrayState {
     pub has_timer: bool,
 }
 
+/// Timer lengths in minutes with their menu labels. Both backends build the
+/// Start Timer submenu from this list, so they cannot drift apart.
+const TIMER_DURATIONS: &[(u32, &str)] = &[
+    (1, "1 Minute"),
+    (3, "3 Minutes"),
+    (5, "5 Minutes"),
+    (10, "10 Minutes"),
+    (15, "15 Minutes"),
+    (25, "25 Minutes"),
+    (45, "45 Minutes"),
+    (60, "1 Hour"),
+];
+
 /// One line of the menu, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Item(TrayAction, &'static str),
+    /// The Start Timer submenu, built from `TIMER_DURATIONS`.
+    TimerSubmenu,
     Separator,
 }
 
@@ -46,6 +61,9 @@ const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::PlayPause, "Play or Pause"),
     Entry::Item(TrayAction::Next, "Next Track"),
     Entry::Item(TrayAction::Previous, "Previous Track"),
+    Entry::Separator,
+    Entry::TimerSubmenu,
+    Entry::Item(TrayAction::CancelTimer, "Cancel Timer"),
     Entry::Separator,
     Entry::Item(TrayAction::ToggleIsland, "Show Island"),
     Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
@@ -58,43 +76,52 @@ const ENTRIES: &[Entry] = &[
 const ICON_SIZE: usize = 36;
 
 #[cfg(any(target_os = "macos", windows, test))]
-fn id(action: TrayAction) -> &'static str {
+fn id(action: TrayAction) -> String {
     match action {
-        TrayAction::PlayPause => "play_pause",
-        TrayAction::Next => "next",
-        TrayAction::Previous => "previous",
-        // Not in the menu yet.
-        TrayAction::StartTimer(_) | TrayAction::CancelTimer => "timer",
-        TrayAction::ToggleIsland => "island",
-        TrayAction::ToggleLens => "lens",
-        TrayAction::ToggleOpenAtLogin => "open_at_login",
-        TrayAction::Quit => "quit",
+        TrayAction::PlayPause => "play_pause".into(),
+        TrayAction::Next => "next".into(),
+        TrayAction::Previous => "previous".into(),
+        TrayAction::StartTimer(minutes) => format!("timer-{minutes}"),
+        TrayAction::CancelTimer => "cancel-timer".into(),
+        TrayAction::ToggleIsland => "island".into(),
+        TrayAction::ToggleLens => "lens".into(),
+        TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
+        TrayAction::Quit => "quit".into(),
     }
 }
 
+/// Exact match only, so a malformed id such as "timer-05" or "timer-7"
+/// (not a listed duration) maps to `None`.
 #[cfg(any(target_os = "macos", windows, test))]
 fn action_for_id(id: &str) -> Option<TrayAction> {
     [
         TrayAction::PlayPause,
         TrayAction::Next,
         TrayAction::Previous,
+        TrayAction::CancelTimer,
         TrayAction::ToggleIsland,
         TrayAction::ToggleLens,
         TrayAction::ToggleOpenAtLogin,
         TrayAction::Quit,
     ]
     .into_iter()
+    .chain(
+        TIMER_DURATIONS
+            .iter()
+            .map(|&(minutes, _)| TrayAction::StartTimer(minutes)),
+    )
     .find(|action| self::id(*action) == id)
 }
 
 /// Transport items need a session, and Next and Previous need their flags.
+/// Cancel Timer needs a running timer; the other timer item is always on.
 fn enabled(action: TrayAction, state: &TrayState) -> bool {
     match action {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
         TrayAction::Previous => state.has_media && state.can_previous,
+        TrayAction::CancelTimer => state.has_timer,
         TrayAction::StartTimer(_)
-        | TrayAction::CancelTimer
         | TrayAction::ToggleIsland
         | TrayAction::ToggleLens
         | TrayAction::ToggleOpenAtLogin
@@ -237,12 +264,22 @@ impl Tray {
 
 #[cfg(any(target_os = "macos", windows))]
 fn build_menu(state: &TrayState) -> Result<tray_icon::menu::Menu, String> {
-    use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
     let menu = Menu::new();
     for entry in ENTRIES {
         let item: Box<dyn IsMenuItem> = match *entry {
             Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+            Entry::TimerSubmenu => {
+                let submenu = Submenu::new("Start Timer", true);
+                for &(minutes, label) in TIMER_DURATIONS {
+                    let action = TrayAction::StartTimer(minutes);
+                    submenu
+                        .append(&MenuItem::with_id(id(action), label, true, None))
+                        .map_err(|e| e.to_string())?;
+                }
+                Box::new(submenu)
+            }
             Entry::Item(action, label) => match checked(action, state) {
                 Some(on) => Box::new(CheckMenuItem::with_id(
                     id(action),
@@ -343,11 +380,34 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::{CheckmarkItem, StandardItem};
+        use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
         ENTRIES
             .iter()
             .map(|entry| match *entry {
                 Entry::Separator => ksni::MenuItem::Separator,
+                Entry::TimerSubmenu => {
+                    let timers = TIMER_DURATIONS
+                        .iter()
+                        .map(|&(minutes, label)| {
+                            let on_action = Arc::clone(&self.on_action);
+                            let activate = Box::new(move |_: &mut Self| {
+                                on_action(TrayAction::StartTimer(minutes))
+                            });
+                            StandardItem {
+                                label: label.into(),
+                                activate,
+                                ..Default::default()
+                            }
+                            .into()
+                        })
+                        .collect();
+                    SubMenu {
+                        label: "Start Timer".into(),
+                        submenu: timers,
+                        ..Default::default()
+                    }
+                    .into()
+                }
                 Entry::Item(action, label) => {
                     let on_action = Arc::clone(&self.on_action);
                     let activate = Box::new(move |_: &mut Self| on_action(action));
@@ -423,6 +483,7 @@ mod tests {
             .iter()
             .map(|entry| match entry {
                 Entry::Item(_, label) => *label,
+                Entry::TimerSubmenu => "Start Timer",
                 Entry::Separator => "---",
             })
             .collect()
@@ -436,6 +497,9 @@ mod tests {
                 "Play or Pause",
                 "Next Track",
                 "Previous Track",
+                "---",
+                "Start Timer",
+                "Cancel Timer",
                 "---",
                 "Show Island",
                 "Show Camera Lens",
@@ -480,12 +544,68 @@ mod tests {
 
     #[test]
     fn every_action_has_a_distinct_id_that_maps_back() {
+        let mut actions = Vec::new();
         for entry in ENTRIES {
             if let Entry::Item(action, _) = entry {
-                assert_eq!(action_for_id(id(*action)), Some(*action));
+                actions.push(*action);
             }
         }
+        actions.extend(
+            TIMER_DURATIONS
+                .iter()
+                .map(|&(minutes, _)| TrayAction::StartTimer(minutes)),
+        );
+        let ids: Vec<String> = actions.iter().map(|action| id(*action)).collect();
+        for (i, a) in ids.iter().enumerate() {
+            assert!(!ids[..i].contains(a), "duplicate id {a}");
+        }
+        for action in &actions {
+            assert_eq!(action_for_id(&id(*action)), Some(*action));
+        }
         assert_eq!(action_for_id("missing"), None);
+    }
+
+    #[test]
+    fn every_duration_round_trips_through_its_id() {
+        for &(minutes, _) in TIMER_DURATIONS {
+            let action = TrayAction::StartTimer(minutes);
+            assert_eq!(action_for_id(&id(action)), Some(action));
+        }
+    }
+
+    #[test]
+    fn malformed_timer_ids_are_rejected() {
+        for bad in [
+            "",
+            "timer",
+            "timer-",
+            "timer-0",
+            "timer-2",
+            "timer-7",
+            "timer-05",
+            "timer--5",
+            "timer-+5",
+            "timer-5 ",
+            "timer-5x",
+            "timer-99999999999999999999",
+            "Timer-5",
+            "cancel-timer-",
+            "cancel_timer",
+        ] {
+            assert_eq!(action_for_id(bad), None, "{bad:?} should not map");
+        }
+    }
+
+    #[test]
+    fn cancel_timer_needs_a_running_timer() {
+        let idle = TrayState::default();
+        let running = TrayState {
+            has_timer: true,
+            ..TrayState::default()
+        };
+        assert!(!enabled(TrayAction::CancelTimer, &idle));
+        assert!(enabled(TrayAction::CancelTimer, &running));
+        assert!(enabled(TrayAction::StartTimer(5), &idle));
     }
 
     #[test]
