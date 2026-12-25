@@ -208,6 +208,11 @@ impl Tracker {
         (self.x, self.y)
     }
 
+    /// A drag of the system's own took the press over: no `Up` may follow.
+    pub fn surrender(&mut self) {
+        self.pressed = false;
+    }
+
     /// A finger lifted: it cannot go on hovering.
     pub fn lift(&mut self) {
         self.inside = false;
@@ -330,6 +335,17 @@ mod tests {
         assert!(tracker.release(10.0, 200.0).is_some());
         assert_eq!(tracker.settle(HIT), Some(PointerEvent::Left));
         assert_eq!(tracker.leave(), None);
+    }
+
+    #[test]
+    fn a_surrendered_press_ends_without_an_up() {
+        let mut tracker = Tracker::default();
+        tracker.enter(200.0, 20.0);
+        tracker.press(200.0, 20.0);
+        tracker.surrender();
+        assert_eq!(tracker.release(200.0, 20.0), None);
+        assert_eq!(tracker.leave(), Some(PointerEvent::Left));
+        assert_eq!(tracker.abort(), Vec::new());
     }
 
     #[test]

@@ -15,8 +15,10 @@
 //! when focus moves. The EWMH hints are still set for compositors,
 //! which pick shadows and animations by window type.
 
+mod drag;
 mod fullscreen;
 mod geometry;
+mod xdnd;
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
@@ -36,6 +38,8 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use crate::linux::dnd::host_name;
+use drag::{drag_cursor, Drag};
 use fullscreen::Watcher;
 use geometry::{
     bands, changed_area, physical, pick_monitor, scale_from, to_server_pixels, Area, Bounds,
@@ -65,6 +69,22 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_DOCK,
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
         _NET_WM_WINDOW_TYPE_UTILITY,
+        INCR,
+        TARGETS,
+        TEXT_URI_LIST: b"text/uri-list",
+        LIVECAPSULE_DND,
+        XdndActionCopy,
+        XdndActionPrivate,
+        XdndAware,
+        XdndDrop,
+        XdndEnter,
+        XdndFinished,
+        XdndLeave,
+        XdndPosition,
+        XdndProxy,
+        XdndSelection,
+        XdndStatus,
+        XdndTypeList,
     }
 }
 
@@ -154,6 +174,7 @@ struct Window<'c> {
     pointer: (f32, f32),
     hovering: bool,
     pressed: bool,
+    drag: Drag,
 }
 
 impl<'c> Window<'c> {
@@ -262,7 +283,9 @@ impl<'c> Window<'c> {
                         | xproto::EventMask::BUTTON_PRESS
                         | xproto::EventMask::BUTTON_RELEASE
                         | xproto::EventMask::ENTER_WINDOW
-                        | xproto::EventMask::LEAVE_WINDOW,
+                        | xproto::EventMask::LEAVE_WINDOW
+                        // Long drop lists arrive as property changes.
+                        | xproto::EventMask::PROPERTY_CHANGE,
                 ),
         )
         .map_err(text)?;
@@ -300,6 +323,7 @@ impl<'c> Window<'c> {
             pointer: (0.0, 0.0),
             hovering: false,
             pressed: false,
+            drag: Drag::new(host_name(), drag_cursor(conn)?),
         };
         window.set_properties()?;
         Ok(window)
@@ -349,6 +373,7 @@ impl<'c> Window<'c> {
         };
         cardinal(a._NET_WM_DESKTOP, u32::MAX)?;
         cardinal(a._NET_WM_PID, std::process::id())?;
+        atoms32(a.XdndAware, &[xdnd::VERSION])?;
 
         let string = |property, kind: u32, value: &[u8]| {
             conn.change_property8(xproto::PropMode::REPLACE, id, property, kind, value)
@@ -438,7 +463,11 @@ impl<'c> Window<'c> {
                 continue;
             }
             let follow = self.following().then_some(self.follow_at);
-            let next = due.into_iter().chain(follow).min();
+            let next = due
+                .into_iter()
+                .chain(follow)
+                .chain(self.drag.deadline())
+                .min();
             let timeout = next.and_then(|due| {
                 Timespec::try_from(due.saturating_duration_since(Instant::now())).ok()
             });
@@ -456,10 +485,41 @@ impl<'c> Window<'c> {
     fn handle(&mut self, event: Event, island: &mut dyn Island) -> Result<(), String> {
         let now = Instant::now();
         match event {
-            Event::MotionNotify(e) => self.moved(island, e.event_x, e.event_y, now),
+            // While the island's own drag holds the pointer, it is no hover.
+            Event::MotionNotify(e) if self.drag.holds_pointer() => {
+                self.drag_moved(e.root_x, e.root_y, e.time);
+            }
+            Event::EnterNotify(_) if self.drag.holds_pointer() => {}
+            // No pointer events while files are over the island.
+            Event::MotionNotify(_) | Event::EnterNotify(_) if self.drag.over_island() => {}
+            Event::ButtonRelease(e) if self.drag.holds_pointer() => {
+                if e.detail == 1 {
+                    self.release_drag(island, e.root_x, e.root_y, e.time)?;
+                }
+            }
+            Event::KeyPress(e) => self.drag_key(e.detail, island)?,
+            Event::ClientMessage(e) if e.window == self.id => {
+                self.client_message(&e, island)?;
+            }
+            Event::SelectionNotify(e) => self.selection_notify(&e, island)?,
+            Event::SelectionRequest(e) => self.selection_request(&e)?,
+            // Another client took the selection: our drag cannot be served.
+            Event::SelectionClear(e)
+                if e.selection == self.atoms.XdndSelection && self.drag.holds_pointer() =>
+            {
+                self.cancel_drag(island)?;
+            }
+            Event::PropertyNotify(e) if e.window == self.id => self.property_piece(&e, island)?,
+            Event::MotionNotify(e) => {
+                self.moved(island, e.event_x, e.event_y, now);
+                self.ask_for_drag(island, e.time)?;
+            }
             Event::EnterNotify(e) => self.moved(island, e.event_x, e.event_y, now),
             Event::LeaveNotify(_) => self.leave(island, now),
             Event::ButtonPress(e) if e.detail == 1 => {
+                // A drag holds the pointer, so a press shows that one which
+                // never said goodbye is over.
+                self.forget_inbound(island);
                 let (x, y) = self.logical(e.event_x, e.event_y);
                 self.pointer = (x, y);
                 self.pressed = true;
@@ -528,6 +588,16 @@ impl<'c> Window<'c> {
         } else {
             self.leave(island, now);
         }
+    }
+
+    /// A move with the button down may be the start of dragging files out.
+    fn ask_for_drag(&mut self, island: &mut dyn Island, time: u32) -> Result<(), String> {
+        if self.pressed {
+            if let Some(files) = island.take_drag() {
+                self.start_drag(island, files, time)?;
+            }
+        }
+        Ok(())
     }
 
     fn leave(&mut self, island: &mut dyn Island, now: Instant) {
@@ -644,10 +714,12 @@ impl<'c> Window<'c> {
             && self.monitors > 1
             && !self.pressed
             && !self.hovering
+            && !self.drag.active()
     }
 
     /// Catches up with the pointer, the monitors, and what covers ours.
     fn settle(&mut self, island: &mut dyn Island) -> Result<(), String> {
+        self.settle_drag(island)?;
         let now = Instant::now();
         if self.following() && now >= self.follow_at {
             self.follow_at = now + FOLLOW_EVERY;
@@ -656,7 +728,7 @@ impl<'c> Window<'c> {
                 self.relayout_due = true;
             }
         }
-        if self.relayout_due && !self.pressed {
+        if self.relayout_due && !self.pressed && !self.drag.active() {
             self.relayout_due = false;
             self.relayout()?;
         }
