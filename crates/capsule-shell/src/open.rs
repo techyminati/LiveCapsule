@@ -2,7 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Hands web pages and text files to the person's own apps.
+//! Hands web pages and files to the person's own apps.
 
 use std::path::Path;
 
@@ -17,10 +17,29 @@ pub fn url(address: &str) -> Result<(), String> {
 
 /// Opens a text file for editing.
 pub fn text(file: &Path) -> Result<(), String> {
-    if !file.is_absolute() {
-        return Err("not an absolute path".into());
-    }
+    absolute(file)?;
     open(file, true)
+}
+
+/// Opens a file in its own app. The caller decides which kinds are safe.
+pub fn file(file: &Path) -> Result<(), String> {
+    absolute(file)?;
+    open(file, false)
+}
+
+/// Shows a file in its folder, without opening it.
+pub fn reveal(file: &Path) -> Result<(), String> {
+    absolute(file)?;
+    show(file)
+}
+
+/// Anything else could be taken for an option.
+fn absolute(file: &Path) -> Result<(), String> {
+    if file.is_absolute() {
+        Ok(())
+    } else {
+        Err("not an absolute path".into())
+    }
 }
 
 fn is_web(address: &str) -> bool {
@@ -31,9 +50,37 @@ fn is_web(address: &str) -> bool {
         && !address.contains(['"', '\'', '<', '>', '\\', '^', '`', '|'])
 }
 
+#[cfg(target_os = "macos")]
+fn show(file: &Path) -> Result<(), String> {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command.arg("-R").arg(file);
+    start(command)
+}
+
+/// There is no command that selects the file on every desktop.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn show(file: &Path) -> Result<(), String> {
+    open(file.parent().unwrap_or(file), false)
+}
+
+#[cfg(windows)]
+fn show(file: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let windows = std::env::var_os("SystemRoot").ok_or("no Windows folder")?;
+    let mut select = std::ffi::OsString::from("/select,\"");
+    // A Windows path cannot contain a quotation mark.
+    select.push(file);
+    select.push("\"");
+    std::process::Command::new(Path::new(&windows).join("explorer.exe"))
+        .raw_arg(select)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(unix)]
 fn open(what: &Path, text: bool) -> Result<(), String> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/open");
         if text {
@@ -43,8 +90,14 @@ fn open(what: &Path, text: bool) -> Result<(), String> {
     } else {
         Command::new("xdg-open")
     };
+    command.arg(what);
+    start(command)
+}
+
+#[cfg(unix)]
+fn start(mut command: std::process::Command) -> Result<(), String> {
+    use std::process::Stdio;
     let mut child = command
-        .arg(what)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -118,6 +118,7 @@ mod tests {
             hide_in_fullscreen: false,
             display: capsule_core::Display::Pointer,
             show_song_titles: false,
+            show_downloads: false,
             show_meetings: true,
             check_for_updates: true,
             show_lens: false,

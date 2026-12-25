@@ -8,12 +8,13 @@
 //! Connects the platform backends, the tray menu, and the island.
 
 use capsule_core::*;
-use capsule_platform::{calendar, updates, Switch};
+use capsule_platform::{calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
     autostart, instance, motion, open, settings,
-    tray::{Tray, TrayAction, TrayState},
+    tray::{Focus, Tray, TrayAction, TrayState},
 };
 use capsule_ui::{Action, IslandView};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{
     mpsc::{channel, Receiver, Sender},
@@ -32,6 +33,9 @@ struct App {
     commands: Sender<MediaCommand>,
     calendar: Switch,
     updates: Switch,
+    downloads: Switch,
+    /// On while the microphone is muted.
+    microphone: Switch,
     settings: Settings,
     /// The page of a newer version, once one is known.
     release: Option<String>,
@@ -46,6 +50,8 @@ impl App {
         let (events, platform_events) = channel();
         let calendar = calendar::spawn(events.clone());
         let updates = updates::spawn(events.clone(), env!("CARGO_PKG_VERSION"));
+        let downloads = downloads::spawn(events.clone());
+        let microphone = microphone::spawn(events.clone());
         let controller = capsule_platform::spawn(events);
         let forward = sender.clone();
         let wake = waker.clone();
@@ -72,6 +78,7 @@ impl App {
         let settings = settings::load();
         calendar.set(settings.show_meetings);
         updates.set(settings.check_for_updates);
+        downloads.set(settings.show_downloads);
         let tray_state = TrayState {
             settings,
             open_at_login: autostart::is_enabled(),
@@ -92,6 +99,8 @@ impl App {
             commands,
             calendar,
             updates,
+            downloads,
+            microphone,
             settings,
             release: None,
             tray,
@@ -104,14 +113,22 @@ impl App {
     }
 
     fn act(&self, action: Option<Action>) {
-        match action {
-            Some(Action::Media(command)) => self.send(command),
-            Some(Action::Open(address)) => {
-                if let Err(error) = open::url(&address) {
-                    log::warn!("could not open a page: {error}");
-                }
+        let opened = match action {
+            Some(Action::Media(command)) => {
+                self.send(command);
+                Ok(())
             }
-            None => {}
+            Some(Action::Mute(muted)) => {
+                self.microphone.set(muted);
+                Ok(())
+            }
+            Some(Action::Open(address)) => open::url(&address),
+            Some(Action::OpenFile(path)) => open::file(&path),
+            Some(Action::Reveal(path)) => open::reveal(&path),
+            None => Ok(()),
+        };
+        if let Err(error) = opened {
+            log::warn!("could not open a page or file: {error}");
         }
     }
 
@@ -128,6 +145,15 @@ impl App {
             PlatformEvent::Volume(volume) => self.view.set_volume(volume, now),
             PlatformEvent::Output(output) => self.view.set_output(output, now),
             PlatformEvent::Privacy(privacy) => self.view.set_privacy(privacy, now),
+            PlatformEvent::Microphone(muted) => {
+                self.tray_state.microphone = muted;
+                self.view.set_microphone(muted, now);
+            }
+            // One that was on its way when the person turned them off.
+            PlatformEvent::Downloads(_) | PlatformEvent::Downloaded(_)
+                if !self.settings.show_downloads => {}
+            PlatformEvent::Downloads(downloads) => self.view.set_downloads(downloads, now),
+            PlatformEvent::Downloaded(file) => self.view.set_downloaded(file, now),
             PlatformEvent::Meeting(meeting) => self.view.set_meeting(meeting, now),
             PlatformEvent::Update(release) => {
                 self.release = release.as_ref().map(|r| r.url.clone());
@@ -145,7 +171,20 @@ impl App {
                 let length = Duration::from_secs(u64::from(minutes) * 60);
                 self.view.start_timer(length, now);
             }
+            TrayAction::StartFocus(focus) => {
+                let (work, rest, rounds) = match focus {
+                    Focus::Short => (25, 5, 4),
+                    Focus::Long => (50, 10, 2),
+                };
+                let minutes = |count: u64| Duration::from_secs(count * 60);
+                self.view
+                    .start_focus(minutes(work), minutes(rest), rounds, now);
+            }
+            TrayAction::SkipPhase => self.view.skip_phase(now),
             TrayAction::CancelTimer => self.view.cancel_timer(now),
+            TrayAction::OpenShelf => self.view.open_shelf(now),
+            TrayAction::ClearShelf => self.view.clear_shelf(now),
+            TrayAction::ToggleMicrophone => self.act(self.view.toggle_microphone()),
             TrayAction::JoinMeeting => {
                 let link = self.view.join_meeting(now);
                 self.act(link.map(Action::Open));
@@ -164,6 +203,11 @@ impl App {
                 self.change(now, |s| s.show_song_titles = !s.show_song_titles);
             }
             TrayAction::ToggleLens => self.change(now, |s| s.show_lens = !s.show_lens),
+            TrayAction::ToggleDownloads => {
+                self.change(now, |s| s.show_downloads = !s.show_downloads);
+                self.downloads.set(self.settings.show_downloads);
+                self.view.set_downloads(Vec::new(), now);
+            }
             TrayAction::ToggleMeetings => {
                 self.change(now, |s| s.show_meetings = !s.show_meetings);
                 self.calendar.set(self.settings.show_meetings);
@@ -188,6 +232,8 @@ impl App {
 
     fn update_tray(&mut self) {
         self.tray_state.has_timer = self.view.has_timer();
+        self.tray_state.has_focus = self.view.has_focus();
+        self.tray_state.has_files = self.view.has_files();
         self.tray_state.can_join = self.view.can_join();
         self.tray_state.has_update = self.release.is_some();
         if let Some(tray) = &mut self.tray {
@@ -228,6 +274,16 @@ impl Island for App {
         self.act(action);
         // The card can pause and cancel a timer, and join a meeting.
         self.update_tray();
+    }
+
+    fn files(&mut self, event: FileDrag, now: Instant) {
+        self.view.set_clock(now, now_ms());
+        self.view.files(event, now);
+        self.update_tray();
+    }
+
+    fn take_drag(&mut self) -> Option<Vec<PathBuf>> {
+        self.view.take_drag(Instant::now())
     }
 
     fn set_notch(&mut self, notch: Option<Notch>, now: Instant) {

@@ -17,14 +17,20 @@ pub enum TrayAction {
     Previous,
     /// Minutes.
     StartTimer(u32),
+    StartFocus(Focus),
+    SkipPhase,
     CancelTimer,
     JoinMeeting,
+    OpenShelf,
+    ClearShelf,
+    ToggleMicrophone,
     ToggleIsland,
     ShowOn(Display),
     ToggleHideWhenIdle,
     ToggleHideInFullscreen,
     ToggleSongTitles,
     ToggleLens,
+    ToggleDownloads,
     ToggleMeetings,
     /// Not on macOS, which has its own calendar to ask.
     SetCalendarLink,
@@ -32,6 +38,13 @@ pub enum TrayAction {
     GetUpdate,
     ToggleOpenAtLogin,
     Quit,
+}
+
+/// Rounds of work, named after their length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Short,
+    Long,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,6 +56,11 @@ pub struct TrayState {
     pub settings: Settings,
     pub open_at_login: bool,
     pub has_timer: bool,
+    /// The timer has rounds of focus and breaks.
+    pub has_focus: bool,
+    pub has_files: bool,
+    /// Whether the microphone is muted, if it can be.
+    pub microphone: Option<bool>,
     /// A meeting with a video call is about to start.
     pub can_join: bool,
     pub has_update: bool,
@@ -66,7 +84,13 @@ const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::Previous, "Previous Track"),
     Entry::Separator,
     Entry::Submenu("Start Timer", TIMERS),
+    Entry::Submenu("Start Focus", FOCUS),
+    Entry::Item(TrayAction::SkipPhase, "Skip Round or Break"),
     Entry::Item(TrayAction::CancelTimer, "Cancel Timer"),
+    Entry::Separator,
+    Entry::Item(TrayAction::OpenShelf, "Open Shelf"),
+    Entry::Item(TrayAction::ClearShelf, "Clear Shelf"),
+    Entry::Item(TrayAction::ToggleMicrophone, "Mute Microphone"),
     Entry::Item(TrayAction::JoinMeeting, "Join Meeting"),
     Entry::Separator,
     Entry::Item(TrayAction::ToggleIsland, "Show Island"),
@@ -89,6 +113,11 @@ const TIMERS: &[Entry] = &[
     Entry::Item(TrayAction::StartTimer(60), "1 Hour"),
 ];
 
+const FOCUS: &[Entry] = &[
+    Entry::Item(TrayAction::StartFocus(Focus::Short), "4 \u{d7} 25 Minutes"),
+    Entry::Item(TrayAction::StartFocus(Focus::Long), "2 \u{d7} 50 Minutes"),
+];
+
 const DISPLAYS: &[Entry] = &[
     Entry::Item(TrayAction::ShowOn(Display::Main), "Main Display"),
     Entry::Item(TrayAction::ShowOn(Display::Pointer), "Display with Pointer"),
@@ -100,6 +129,7 @@ const OPTIONS: &[Entry] = &[
     Entry::Item(TrayAction::ToggleSongTitles, "Show Song Titles"),
     Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
     Entry::Separator,
+    Entry::Item(TrayAction::ToggleDownloads, "Show Downloads"),
     Entry::Item(TrayAction::ToggleMeetings, "Show Meetings"),
     #[cfg(not(target_os = "macos"))]
     Entry::Item(TrayAction::SetCalendarLink, "Set Calendar Link\u{2026}"),
@@ -131,7 +161,13 @@ fn id(action: TrayAction) -> String {
         TrayAction::Next => "next".into(),
         TrayAction::Previous => "previous".into(),
         TrayAction::StartTimer(minutes) => format!("timer-{minutes}"),
+        TrayAction::StartFocus(Focus::Short) => "focus-short".into(),
+        TrayAction::StartFocus(Focus::Long) => "focus-long".into(),
+        TrayAction::SkipPhase => "skip".into(),
         TrayAction::CancelTimer => "cancel-timer".into(),
+        TrayAction::OpenShelf => "open_shelf".into(),
+        TrayAction::ClearShelf => "clear_shelf".into(),
+        TrayAction::ToggleMicrophone => "microphone".into(),
         TrayAction::JoinMeeting => "join".into(),
         TrayAction::ToggleIsland => "island".into(),
         TrayAction::ShowOn(Display::Main) => "display-main".into(),
@@ -140,6 +176,7 @@ fn id(action: TrayAction) -> String {
         TrayAction::ToggleHideInFullscreen => "hide_in_fullscreen".into(),
         TrayAction::ToggleSongTitles => "song_titles".into(),
         TrayAction::ToggleLens => "lens".into(),
+        TrayAction::ToggleDownloads => "downloads".into(),
         TrayAction::ToggleMeetings => "meetings".into(),
         TrayAction::SetCalendarLink => "calendar_link".into(),
         TrayAction::ToggleUpdates => "updates".into(),
@@ -165,17 +202,23 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
         TrayAction::Previous => state.has_media && state.can_previous,
+        TrayAction::SkipPhase => state.has_focus,
         TrayAction::CancelTimer => state.has_timer,
+        TrayAction::ClearShelf => state.has_files,
+        TrayAction::ToggleMicrophone => state.microphone.is_some(),
         TrayAction::JoinMeeting => state.can_join,
         TrayAction::SetCalendarLink => state.settings.show_meetings,
         TrayAction::GetUpdate => state.has_update,
-        TrayAction::ShowOn(_)
+        TrayAction::OpenShelf
+        | TrayAction::ShowOn(_)
         | TrayAction::ToggleHideWhenIdle
         | TrayAction::ToggleHideInFullscreen
         | TrayAction::ToggleSongTitles
         | TrayAction::ToggleLens => state.settings.show_island,
         TrayAction::StartTimer(_)
+        | TrayAction::StartFocus(_)
         | TrayAction::ToggleIsland
+        | TrayAction::ToggleDownloads
         | TrayAction::ToggleMeetings
         | TrayAction::ToggleUpdates
         | TrayAction::ToggleOpenAtLogin
@@ -193,6 +236,8 @@ fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
         TrayAction::ToggleHideInFullscreen => Some(settings.hide_in_fullscreen),
         TrayAction::ToggleSongTitles => Some(settings.show_song_titles),
         TrayAction::ToggleLens => Some(settings.show_lens),
+        TrayAction::ToggleMicrophone => Some(state.microphone == Some(true)),
+        TrayAction::ToggleDownloads => Some(settings.show_downloads),
         TrayAction::ToggleMeetings => Some(settings.show_meetings),
         TrayAction::ToggleUpdates => Some(settings.check_for_updates),
         TrayAction::ToggleOpenAtLogin => Some(state.open_at_login),
@@ -200,7 +245,11 @@ fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
         | TrayAction::Next
         | TrayAction::Previous
         | TrayAction::StartTimer(_)
+        | TrayAction::StartFocus(_)
+        | TrayAction::SkipPhase
         | TrayAction::CancelTimer
+        | TrayAction::OpenShelf
+        | TrayAction::ClearShelf
         | TrayAction::JoinMeeting
         | TrayAction::SetCalendarLink
         | TrayAction::GetUpdate
@@ -576,7 +625,13 @@ mod tests {
                 "Previous Track",
                 "---",
                 "Start Timer",
+                "Start Focus",
+                "Skip Round or Break",
                 "Cancel Timer",
+                "---",
+                "Open Shelf",
+                "Clear Shelf",
+                "Mute Microphone",
                 "Join Meeting",
                 "---",
                 "Show Island",
@@ -634,27 +689,34 @@ mod tests {
     }
 
     #[test]
-    fn whatever_reaches_outside_is_off_until_asked_for() {
+    fn items_wait_for_something_to_act_on() {
         let mut state = TrayState::default();
-        assert_eq!(checked(TrayAction::ToggleMeetings, &state), Some(false));
-        assert_eq!(checked(TrayAction::ToggleUpdates, &state), Some(false));
-        for action in [
+        assert_eq!(checked(TrayAction::ToggleMeetings, &state), Some(true));
+        assert_eq!(checked(TrayAction::ToggleUpdates, &state), Some(true));
+        assert_eq!(checked(TrayAction::ToggleDownloads, &state), Some(true));
+        assert_eq!(checked(TrayAction::ToggleMicrophone, &state), Some(false));
+        state.settings.show_meetings = false;
+        let waiting = [
             TrayAction::JoinMeeting,
             TrayAction::SetCalendarLink,
             TrayAction::GetUpdate,
-        ] {
-            assert!(!enabled(action, &state));
+            TrayAction::SkipPhase,
+            TrayAction::ClearShelf,
+            TrayAction::ToggleMicrophone,
+        ];
+        for action in waiting {
+            assert!(!enabled(action, &state), "{action:?}");
         }
         state.can_join = true;
         state.has_update = true;
+        state.has_focus = true;
+        state.has_files = true;
+        state.microphone = Some(true);
         state.settings.show_meetings = true;
-        for action in [
-            TrayAction::JoinMeeting,
-            TrayAction::SetCalendarLink,
-            TrayAction::GetUpdate,
-        ] {
-            assert!(enabled(action, &state));
+        for action in waiting {
+            assert!(enabled(action, &state), "{action:?}");
         }
+        assert_eq!(checked(TrayAction::ToggleMicrophone, &state), Some(true));
     }
 
     #[test]
