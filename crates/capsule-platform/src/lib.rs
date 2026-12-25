@@ -11,6 +11,7 @@
 use capsule_core::{MediaController, PlatformEvent};
 use std::sync::{mpsc::Sender, Arc};
 
+mod battery;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "linux/parse.rs"]
@@ -19,6 +20,12 @@ mod linux_parse;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "linux/sound_parse.rs"]
 mod linux_sound;
+
+// Also at the root for its tests.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[path = "macos/profiler.rs"]
+mod macos_profiler;
 
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]

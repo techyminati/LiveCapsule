@@ -4,6 +4,7 @@
 
 //! Pure parsing for the Linux backends. No D-Bus types, so it is tested on any host.
 
+use crate::battery;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use capsule_core::{NowPlaying, PowerState};
 use percent_encoding::percent_decode_str;
@@ -284,6 +285,89 @@ pub fn upower_power(device: &Props, on_battery: bool) -> Option<PowerState> {
     })
 }
 
+/// What a battery service says about one peripheral.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peripheral {
+    pub address: Option<String>,
+    pub name: String,
+    pub percent: Option<u8>,
+}
+
+fn percentage(value: Option<&Val>) -> Option<u8> {
+    let percent = value?.float()?.round();
+    // Out of range values, and NaN, say nothing.
+    (1.0..=100.0).contains(&percent).then_some(percent as u8)
+}
+
+fn string(props: &Props, key: &str) -> String {
+    props
+        .get(key)
+        .and_then(Val::text)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A `org.freedesktop.UPower.Device`, unless it powers the computer itself.
+pub fn upower_peripheral(device: &Props) -> Option<Peripheral> {
+    // Line power, the system battery, and a UPS.
+    let system = matches!(device.get("Type").and_then(Val::unsigned), Some(1..=3));
+    let absent = device.get("IsPresent").and_then(Val::flag) == Some(false);
+    (!system && !absent).then(|| Peripheral {
+        // BlueZ devices have their address for a serial number.
+        address: battery::address(&string(device, "Serial")),
+        name: string(device, "Model"),
+        percent: percentage(device.get("Percentage")),
+    })
+}
+
+/// A BlueZ object, given as its interfaces, that has a battery.
+pub fn bluez_peripheral(interfaces: &HashMap<String, Props>) -> Option<Peripheral> {
+    let charge = interfaces.get("org.bluez.Battery1")?;
+    let device = interfaces.get("org.bluez.Device1")?;
+    // The alias is the name the user gave it, which the sound server shows.
+    let alias = string(device, "Alias");
+    Some(Peripheral {
+        address: battery::address(&string(device, "Address")),
+        name: if alias.is_empty() {
+            string(device, "Name")
+        } else {
+            alias
+        },
+        percent: percentage(charge.get("Percentage")),
+    })
+}
+
+/// The battery of a sink, from the first source that knows it. The address
+/// decides; the name only matters when the sink or the entry has none.
+pub fn peripheral_battery(
+    sources: &[Vec<Peripheral>],
+    address: Option<&str>,
+    name: &str,
+) -> Option<u8> {
+    sources.iter().find_map(|source| {
+        let by_address: Vec<&Peripheral> = source
+            .iter()
+            .filter(|p| address.is_some() && p.address.as_deref() == address)
+            .collect();
+        let matches = if by_address.is_empty() {
+            let named: Vec<&Peripheral> = source
+                .iter()
+                .filter(|p| p.name == name && (address.is_none() || p.address.is_none()))
+                .collect();
+            // Two devices of the same name cannot be told apart.
+            let one = named.windows(2).all(|p| p[0].address == p[1].address);
+            if one {
+                named
+            } else {
+                Vec::new()
+            }
+        } else {
+            by_address
+        };
+        battery::lowest(matches.iter().map(|p| p.percent))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +506,98 @@ mod tests {
         );
         device.insert("IsPresent".into(), Val::Bool(false));
         assert_eq!(upower_power(&device, false), None);
+    }
+
+    fn upower(kind: u64, serial: &str, model: &str, percent: f64) -> Props {
+        props(&[
+            ("Type", Val::UInt(kind)),
+            ("Serial", text(serial)),
+            ("Model", text(model)),
+            ("Percentage", Val::Float(percent)),
+            ("IsPresent", Val::Bool(true)),
+        ])
+    }
+
+    fn bluez(address: &str, alias: &str, percent: u64) -> HashMap<String, Props> {
+        HashMap::from([
+            (
+                "org.bluez.Device1".to_string(),
+                props(&[("Address", text(address)), ("Alias", text(alias))]),
+            ),
+            (
+                "org.bluez.Battery1".to_string(),
+                props(&[("Percentage", Val::UInt(percent))]),
+            ),
+        ])
+    }
+
+    const HEADSET: &str = "0A:1B:2C:3D:4E:01";
+    const SPEAKER: &str = "0A:1B:2C:3D:4E:02";
+
+    #[test]
+    fn upower_lists_peripherals_but_not_the_computer() {
+        for kind in [1, 2, 3] {
+            assert_eq!(upower_peripheral(&upower(kind, "", "DELL", 50.0)), None);
+        }
+        assert_eq!(
+            upower_peripheral(&upower(17, HEADSET, "WH-1000XM4", 69.6)),
+            Some(Peripheral {
+                address: Some(HEADSET.into()),
+                name: "WH-1000XM4".into(),
+                percent: Some(70),
+            })
+        );
+        let unread = upower_peripheral(&upower(28, HEADSET, "Buds", 0.0));
+        assert_eq!(unread.and_then(|p| p.percent), None);
+        let mut gone = upower(17, HEADSET, "Buds", 50.0);
+        gone.insert("IsPresent".into(), Val::Bool(false));
+        assert_eq!(upower_peripheral(&gone), None);
+    }
+
+    #[test]
+    fn bluez_counts_only_objects_with_a_battery() {
+        let mut object = bluez(HEADSET, "My Buds", 55);
+        assert_eq!(
+            bluez_peripheral(&object),
+            Some(Peripheral {
+                address: Some(HEADSET.into()),
+                name: "My Buds".into(),
+                percent: Some(55),
+            })
+        );
+        object.remove("org.bluez.Battery1");
+        assert_eq!(bluez_peripheral(&object), None);
+    }
+
+    #[test]
+    fn two_connected_devices_are_matched_apart() {
+        let one = |props| upower_peripheral(&props).into_iter();
+        let upower: Vec<Peripheral> = one(upower(17, HEADSET, "Cans", 80.0))
+            .chain(one(upower(18, SPEAKER, "Box", 0.0)))
+            .collect();
+        let bluez: Vec<Peripheral> = [bluez(SPEAKER, "Box", 30), bluez(HEADSET, "Cans", 75)]
+            .iter()
+            .filter_map(bluez_peripheral)
+            .collect();
+        let sources = [upower, bluez];
+        let read = |address, name| peripheral_battery(&sources, address, name);
+        assert_eq!(read(Some(HEADSET), "renamed"), Some(80));
+        // UPower has nothing for the speaker yet, so BlueZ answers.
+        assert_eq!(read(Some(SPEAKER), "Box"), Some(30));
+        assert_eq!(read(None, "Cans"), Some(80));
+        // Another device of the same name is not this one.
+        assert_eq!(read(Some("0A:1B:2C:3D:4E:09"), "Cans"), None);
+        assert_eq!(read(None, "Nothing"), None);
+    }
+
+    #[test]
+    fn same_names_without_an_address_are_ambiguous() {
+        let twin = |address: &str| Peripheral {
+            address: Some(address.into()),
+            name: "Twin".into(),
+            percent: Some(40),
+        };
+        let sources = [vec![twin(HEADSET), twin(SPEAKER)]];
+        assert_eq!(peripheral_battery(&sources, None, "Twin"), None);
     }
 }

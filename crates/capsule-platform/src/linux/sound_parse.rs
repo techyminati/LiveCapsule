@@ -6,6 +6,7 @@
 //!
 //! `pactl -f json` exists since 16.0, so every list also has a plain text parser.
 
+use crate::battery;
 use capsule_core::{AudioOutput, OutputKind, Volume};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -253,6 +254,14 @@ impl Sink {
             || self.name.starts_with("bluez")
     }
 
+    /// The Bluetooth address: a property, or part of the sink's name.
+    fn address(&self) -> Option<String> {
+        ["api.bluez5.address", "device.string"]
+            .iter()
+            .find_map(|key| battery::address(self.prop(key)))
+            .or_else(|| battery::address(&self.name))
+    }
+
     fn kind(&self) -> OutputKind {
         let port = self.port.to_lowercase();
         let form = self.prop("device.form_factor");
@@ -314,6 +323,14 @@ pub fn output(sinks: &[Sink], default: &str) -> (Option<Volume>, Option<AudioOut
         battery: None,
     };
     (volume, Some(device))
+}
+
+/// What the default sink's battery is looked up by: its Bluetooth address, or
+/// its name when it shows none.
+pub fn battery_id(sinks: &[Sink], default: &str) -> Option<String> {
+    let sink = sinks.iter().find(|s| s.name == default)?;
+    sink.wireless()
+        .then(|| sink.address().unwrap_or_else(|| sink.name.clone()))
 }
 
 /// Whether `pw-dump` shows a camera that is delivering frames to someone.
@@ -470,6 +487,25 @@ Sink #3
         assert_eq!(usb, device("USB Speaker", OutputKind::Other, false));
         sink.name = "auto_null".into();
         assert_eq!(output(&[sink], "auto_null"), (None, None));
+    }
+
+    #[test]
+    fn bluetooth_sinks_are_identified_by_address() {
+        let sinks = sinks_json(PIPEWIRE_JSON).expect("valid");
+        assert_eq!(battery_id(&sinks, &sinks[0].name), None);
+        assert_eq!(
+            battery_id(&sinks, "bluez_output.AA_BB_CC_DD_EE_FF.1").as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        let mut sink = Sink {
+            name: "bluez_output.headset".into(),
+            ..Sink::default()
+        };
+        let id = |sink: &Sink| battery_id(std::slice::from_ref(sink), &sink.name);
+        assert_eq!(id(&sink).as_deref(), Some("bluez_output.headset"));
+        sink.props
+            .insert("api.bluez5.address".into(), "0a:1b:2c:3d:4e:5f".into());
+        assert_eq!(id(&sink).as_deref(), Some("0A:1B:2C:3D:4E:5F"));
     }
 
     #[test]

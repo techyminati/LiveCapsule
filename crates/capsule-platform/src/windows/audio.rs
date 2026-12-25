@@ -5,6 +5,8 @@
 //! Volume and the current output device. Core Audio callbacks only wake one
 //! worker thread, which re-reads the state and owns every registration.
 
+use super::battery;
+use crate::battery::Outputs;
 use capsule_core::{AudioOutput, OutputKind, PlatformEvent, Volume};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -12,8 +14,8 @@ use std::sync::Arc;
 use std::thread;
 use windows::core::{implement, Result, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::{
-    PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc, PKEY_Device_EnumeratorName,
-    PKEY_Device_FriendlyName,
+    PKEY_DeviceInterface_FriendlyName, PKEY_Device_ContainerId, PKEY_Device_DeviceDesc,
+    PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName,
 };
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::{
@@ -160,6 +162,8 @@ impl Drop for Devices {
 /// One output device with its volume subscription, removed on drop.
 struct Endpoint {
     output: AudioOutput,
+    /// Groups the device nodes of one physical device, where its battery is.
+    container: Option<String>,
     volume: IAudioEndpointVolume,
     callback: IAudioEndpointVolumeCallback,
 }
@@ -178,6 +182,8 @@ impl Endpoint {
         unsafe { volume.RegisterControlChangeNotify(&callback) }?;
         Ok(Self {
             output: describe(&properties),
+            container: Some(text(&properties, &PKEY_Device_ContainerId))
+                .filter(|container| !container.is_empty()),
             volume,
             callback,
         })
@@ -240,21 +246,20 @@ struct Closed;
 /// Sends only what differs from the last value sent.
 struct Report<'a> {
     events: &'a Sender<PlatformEvent>,
-    output: Option<Option<AudioOutput>>,
+    outputs: Outputs,
     volume: Option<Option<Volume>>,
 }
 
 impl Report<'_> {
     fn send(
         &mut self,
-        output: Option<AudioOutput>,
+        endpoint: Option<&Endpoint>,
         volume: Option<Volume>,
     ) -> std::result::Result<(), Closed> {
-        if self.output.as_ref() != Some(&output) {
-            self.events
-                .send(PlatformEvent::Output(output.clone()))
-                .map_err(|_| Closed)?;
-            self.output = Some(output);
+        let output = endpoint.map(|endpoint| endpoint.output.clone());
+        let container = endpoint.and_then(|endpoint| endpoint.container.clone());
+        if !self.outputs.report(output, container) {
+            return Err(Closed);
         }
         if self.volume != Some(volume) {
             self.events
@@ -283,7 +288,7 @@ fn run(events: &Sender<PlatformEvent>) -> Result<()> {
 fn follow(devices: &Devices, wake: &Wake, inbox: &Receiver<()>, events: &Sender<PlatformEvent>) {
     let mut report = Report {
         events,
-        output: None,
+        outputs: Outputs::new(events.clone(), battery::read),
         volume: None,
     };
     let mut endpoint = devices.default_output(wake);
@@ -298,8 +303,7 @@ fn follow(devices: &Devices, wake: &Wake, inbox: &Receiver<()>, events: &Sender<
             read.map_err(|error| log::debug!("cannot read the volume: {error}"))
                 .ok()
         });
-        let output = endpoint.as_ref().map(|endpoint| endpoint.output.clone());
-        if report.send(output, volume).is_err() || inbox.recv().is_err() {
+        if report.send(endpoint.as_ref(), volume).is_err() || inbox.recv().is_err() {
             return;
         }
         if wake.rebind.swap(false, Ordering::SeqCst) {

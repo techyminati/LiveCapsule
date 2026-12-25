@@ -4,10 +4,13 @@
 
 //! Volume and the current output device, from the CoreAudio HAL.
 
+use crate::battery::{Outputs, Target};
+use crate::macos_profiler;
 use capsule_core::{AudioOutput, OutputKind, PlatformEvent, Volume};
 use objc2_foundation::NSString;
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::mpsc::{channel, Sender};
 
@@ -20,6 +23,7 @@ const MAIN: u32 = 0;
 const DEFAULT_OUTPUT: u32 = code(b"dOut");
 const RUN_LOOP: u32 = code(b"rnlp");
 const NAME: u32 = code(b"lnam");
+const UID: u32 = code(b"uid ");
 const TRANSPORT: u32 = code(b"tran");
 const DATA_SOURCE: u32 = code(b"ssrc");
 const VIRTUAL_VOLUME: u32 = code(b"vmvc");
@@ -228,10 +232,11 @@ pub(super) fn list(object: u32, target: Address) -> Vec<u32> {
     ids
 }
 
-fn name(device: u32) -> Option<String> {
+/// A property that is a string.
+fn text(device: u32, selector: u32) -> Option<String> {
     let mut string: *const NSString = ptr::null();
     let mut size = size_of_val(&string) as u32;
-    let target = address(NAME, GLOBAL, MAIN);
+    let target = address(selector, GLOBAL, MAIN);
     // SAFETY: the property is one CFStringRef, which is toll-free bridged to
     // NSString. The caller owns it, so it is released after copying.
     unsafe {
@@ -246,9 +251,9 @@ fn name(device: u32) -> Option<String> {
         if status != 0 {
             return None;
         }
-        let name = string.as_ref()?.to_string();
+        let text = string.as_ref()?.to_string();
         CFRelease(string.cast());
-        Some(name)
+        Some(text)
     }
 }
 
@@ -261,7 +266,7 @@ pub fn spawn(events: Sender<PlatformEvent>) {
             AudioObjectRemovePropertyListener,
             sender,
         );
-        let mut last_output = None;
+        let outputs = Outputs::new(events.clone(), battery);
         let mut last_volume = None;
         // Listen before reading, here and below, so that no change slips
         // between the two.
@@ -286,11 +291,12 @@ pub fn spawn(events: Sender<PlatformEvent>) {
             watches.set(wanted);
 
             let output = device.and_then(output);
-            if last_output.as_ref() != Some(&output) {
-                if events.send(PlatformEvent::Output(output.clone())).is_err() {
-                    break;
-                }
-                last_output = Some(output);
+            // Only Bluetooth devices are listed with a battery.
+            let uid = device
+                .filter(|&device| bluetooth(transport(device)))
+                .and_then(|device| text(device, UID));
+            if !outputs.report(output, uid) {
+                break;
             }
             let volume = device.and_then(volume);
             if last_volume != Some(volume) {
@@ -310,9 +316,31 @@ pub fn spawn(events: Sender<PlatformEvent>) {
     });
 }
 
+fn transport(device: u32) -> u32 {
+    get(device, address(TRANSPORT, GLOBAL, MAIN)).unwrap_or(0)
+}
+
+fn bluetooth(transport: u32) -> bool {
+    matches!(transport, BLUETOOTH | BLUETOOTH_LE)
+}
+
+/// Asks `system_profiler`, as no public framework tells the battery.
+fn battery(target: &Target) -> Option<u8> {
+    let report = Command::new("/usr/sbin/system_profiler")
+        // The time limit, in seconds, keeps a hung Bluetooth daemon from
+        // holding up later lookups.
+        .args(["-json", "-timeout", "10", "SPBluetoothDataType"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| log::debug!("cannot run system_profiler: {error}"))
+        .ok()?;
+    macos_profiler::battery(&report.stdout, &target.id, &target.name)
+}
+
 fn output(device: u32) -> Option<AudioOutput> {
-    let name = name(device)?;
-    let transport = get(device, address(TRANSPORT, GLOBAL, MAIN)).unwrap_or(0);
+    let name = text(device, NAME)?;
+    let transport = transport(device);
     let source = get(device, address(DATA_SOURCE, OUTPUT, MAIN));
     let (kind, wireless) = classify(transport, source, &name);
     Some(AudioOutput {
