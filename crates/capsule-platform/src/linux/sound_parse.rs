@@ -28,8 +28,12 @@ const PROFILES: [&str; 8] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// A sink or the default sink.
+    /// A sink.
     Output,
+    /// A source.
+    Source,
+    /// The server, which names the default sink and source.
+    Server,
     /// A recording stream.
     Capture,
 }
@@ -57,7 +61,9 @@ pub struct Stream {
 pub fn change(line: &str) -> Option<Change> {
     let (_, target) = line.split_once("' on ")?;
     match target.split_whitespace().next()? {
-        "sink" | "server" => Some(Change::Output),
+        "sink" => Some(Change::Output),
+        "source" => Some(Change::Source),
+        "server" => Some(Change::Server),
         "source-output" => Some(Change::Capture),
         _ => None,
     }
@@ -68,6 +74,29 @@ pub fn default_sink(info: &str) -> Option<&str> {
     info.lines()
         .find_map(|line| line.strip_prefix("Default Sink:"))
         .map(str::trim)
+}
+
+/// The `Default Source:` line of `pactl info`.
+pub fn default_source(info: &str) -> Option<&str> {
+    info.lines()
+        .find_map(|line| line.strip_prefix("Default Source:"))
+        .map(str::trim)
+}
+
+/// Whether the named source is muted, from `pactl list sources`. `None` when
+/// there is no such source, or it only records what an output plays.
+pub fn source_muted(list: &str, default: &str) -> Option<bool> {
+    if default.ends_with(".monitor") {
+        return None;
+    }
+    let source = blocks(list, "Source #")
+        .into_iter()
+        .find(|block| block.field("Name") == default)?;
+    match source.field("Mute") {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -511,7 +540,8 @@ Sink #3
     #[test]
     fn subscribe_lines_and_default_sink() {
         assert_eq!(change("Event 'change' on sink #47"), Some(Change::Output));
-        assert_eq!(change("Event 'change' on server #0"), Some(Change::Output));
+        assert_eq!(change("Event 'change' on server #0"), Some(Change::Server));
+        assert_eq!(change("Event 'change' on source #55"), Some(Change::Source));
         assert_eq!(
             change("Event 'new' on source-output #120"),
             Some(Change::Capture)
@@ -521,6 +551,33 @@ Sink #3
         assert_eq!(
             default_sink("Server Name: pulseaudio\nDefault Sink: alsa_output.x\n"),
             Some("alsa_output.x")
+        );
+    }
+
+    #[test]
+    fn mute_of_the_default_source() {
+        let list = "Source #54
+\tName: alsa_output.x.monitor
+\tMute: no
+
+Source #55
+\tState: SUSPENDED
+\tName: alsa_input.x
+\tMute: yes
+\tProperties:
+\t\tdevice.class = \"sound\"
+
+Source #56
+\tName: usb
+\tMute: no
+";
+        assert_eq!(source_muted(list, "alsa_input.x"), Some(true));
+        assert_eq!(source_muted(list, "usb"), Some(false));
+        assert_eq!(source_muted(list, "alsa_output.x.monitor"), None);
+        assert_eq!(source_muted(list, "unplugged"), None);
+        assert_eq!(
+            default_source("Default Sink: a\nDefault Source: alsa_input.x\n"),
+            Some("alsa_input.x")
         );
     }
 
