@@ -5,6 +5,7 @@
 //! Pure translations from Windows' units and identifiers. No Windows types, so
 //! the tests run on any host.
 
+use crate::battery::lowest;
 use capsule_core::PowerState;
 
 /// WinRT times count 100 ns ticks.
@@ -112,6 +113,33 @@ pub fn source_name(app_id: &str) -> String {
         _ => name,
     }
     .into()
+}
+
+/// A GUID as stored in a device property, written like an endpoint writes its own.
+/// The first three groups are little endian.
+pub fn guid_text(bytes: [u8; 16]) -> String {
+    let [a, b, c, d, e, f, g, h, rest @ ..] = bytes;
+    let tail: String = rest[2..].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{tail}}}",
+        u32::from_le_bytes([a, b, c, d]),
+        u16::from_le_bytes([e, f]),
+        u16::from_le_bytes([g, h]),
+        rest[0],
+        rest[1],
+    )
+}
+
+/// The battery among device nodes, each given as its container and its charge.
+/// Nodes of one physical device share a container; two earbuds that have their
+/// own count as the lower.
+pub fn container_battery(container: &str, nodes: &[(String, u8)]) -> Option<u8> {
+    lowest(
+        nodes
+            .iter()
+            .filter(|(of, _)| of.eq_ignore_ascii_case(container))
+            .map(|&(_, percent)| Some(percent)),
+    )
 }
 
 /// Interprets `SYSTEM_POWER_STATUS`. 255 means unknown in every field, and flag
@@ -235,6 +263,31 @@ mod tests {
     #[test]
     fn track_ids_keep_fields_apart() {
         assert_ne!(track_id("a", "bc", "d", ""), track_id("a", "b", "cd", ""));
+    }
+
+    #[test]
+    fn writes_guids_the_way_endpoints_do() {
+        let bytes = [
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0x0f,
+        ];
+        assert_eq!(guid_text(bytes), "{00112233-4455-6677-8899-aabbccddee0f}");
+    }
+
+    #[test]
+    fn a_battery_belongs_to_its_container() {
+        let node = |container: &str, percent| (container.to_string(), percent);
+        let nodes = [
+            node("{aaaa}", 80),
+            node("{bbbb}", 0),
+            node("{bbbb}", 65),
+            node("{bbbb}", 70),
+            node("{cccc}", 0),
+        ];
+        assert_eq!(container_battery("{AAAA}", &nodes), Some(80));
+        assert_eq!(container_battery("{bbbb}", &nodes), Some(65));
+        assert_eq!(container_battery("{cccc}", &nodes), None);
+        assert_eq!(container_battery("{dddd}", &nodes), None);
     }
 
     #[test]

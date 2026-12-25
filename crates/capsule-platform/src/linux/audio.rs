@@ -7,9 +7,10 @@
 //! PipeWire answers it through pipewire-pulse. One `pactl subscribe` child says when
 //! to read again, so nothing runs while nothing changes.
 
-use super::privacy;
+use super::{battery, privacy};
+use crate::battery::Outputs;
 use crate::linux_sound::{self as sound, Change, Sink, Stream};
-use capsule_core::{AudioOutput, PlatformEvent, Volume};
+use capsule_core::{PlatformEvent, Volume};
 use std::{
     io::{self, BufRead, BufReader},
     os::unix::process::CommandExt,
@@ -32,9 +33,9 @@ pub fn spawn(events: Sender<PlatformEvent>) {
 
 fn run(events: Sender<PlatformEvent>) {
     let mut reporter = Reporter {
+        outputs: Outputs::new(events.clone(), battery::read),
         events,
         volume: None,
-        output: None,
         text_only: false,
     };
     let mut delay = FIRST_RETRY;
@@ -129,7 +130,7 @@ struct Reporter {
     events: Sender<PlatformEvent>,
     /// What was last sent; `None` before the first event.
     volume: Option<Option<Volume>>,
-    output: Option<Option<AudioOutput>>,
+    outputs: Outputs,
     /// Set once pactl turns out to be older than 16.
     text_only: bool,
 }
@@ -200,15 +201,11 @@ impl Reporter {
         };
         let (volume, output) = sound::output(&sinks, &default);
         // The device goes first, so a new volume is shown against the right one.
-        if self.output.as_ref() != Some(&output) {
-            if self
-                .events
-                .send(PlatformEvent::Output(output.clone()))
-                .is_err()
-            {
-                return false;
-            }
-            self.output = Some(output);
+        if !self
+            .outputs
+            .report(output, sound::battery_id(&sinks, &default))
+        {
+            return false;
         }
         if self.volume != Some(volume) {
             if self.events.send(PlatformEvent::Volume(volume)).is_err() {
