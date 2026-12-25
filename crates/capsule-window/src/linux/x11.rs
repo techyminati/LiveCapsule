@@ -2,8 +2,10 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! X11 backend: an ARGB window at the top center of the primary monitor, used
-//! in X11 sessions and, through XWayland, on GNOME Wayland.
+//! X11 backend: an ARGB window at the top center of the primary monitor, or of
+//! the pointer's, used in X11 sessions and, through XWayland, on GNOME Wayland.
+//! XWayland only knows about X11 windows: there the pointer is followed, and
+//! fullscreen is seen, only over and among those.
 //!
 //! The window is override-redirect. A managed dock would not work everywhere:
 //! GNOME Shell stacks its top bar above every managed window (only
@@ -13,6 +15,7 @@
 //! when focus moves. The EWMH hints are still set for compositors,
 //! which pick shadows and animations by window type.
 
+mod fullscreen;
 mod geometry;
 
 use std::os::fd::{AsFd, OwnedFd};
@@ -20,7 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use capsule_core::{
-    BuildIsland, Canvas, Flow, Island, NextFrame, PointerEvent, Waker, WINDOW_HEIGHT, WINDOW_WIDTH,
+    BuildIsland, Canvas, Display, Flow, Island, NextFrame, Placement, PointerEvent, Waker,
+    WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use rustix::event::{eventfd, poll, EventfdFlags, PollFd, PollFlags, Timespec};
 use x11rb::connection::{Connection, RequestConnection};
@@ -32,7 +36,10 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use geometry::{bands, changed_area, physical, scale_from, to_server_pixels, Area};
+use fullscreen::Watcher;
+use geometry::{
+    bands, changed_area, physical, pick_monitor, scale_from, to_server_pixels, Area, Bounds,
+};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -40,15 +47,21 @@ x11rb::atom_manager! {
         WM_CLIENT_MACHINE,
         _MOTIF_WM_HINTS,
         _NET_ACTIVE_WINDOW,
+        _NET_CURRENT_DESKTOP,
         _NET_WM_DESKTOP,
         _NET_WM_NAME,
         _NET_WM_PID,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
+        _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_STICKY,
         _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_DOCK,
         _NET_WM_WINDOW_TYPE_NOTIFICATION,
         _NET_WM_WINDOW_TYPE_UTILITY,
@@ -60,6 +73,10 @@ const SUPPORTED: &str = "Supported: an X11 session, a Wayland compositor with la
 
 /// PutImage's header, including the extra word of a big request.
 const PUT_IMAGE_HEADER: usize = 28;
+
+/// How often to ask where the pointer is while following it across monitors.
+/// The server only reports motion over our own window.
+const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
 fn text(error: impl std::fmt::Display) -> String {
     format!("X11: {error}")
@@ -96,6 +113,13 @@ struct Layout {
     frame: Duration,
 }
 
+/// The layout, and the monitor it was made for.
+struct Screen {
+    layout: Layout,
+    monitor: Bounds,
+    monitors: usize,
+}
+
 struct Window<'c> {
     conn: &'c RustConnection,
     root: xproto::Window,
@@ -103,6 +127,15 @@ struct Window<'c> {
     gc: xproto::Gcontext,
     atoms: Atoms,
     layout: Layout,
+    monitor: Bounds,
+    monitors: usize,
+    placement: Placement,
+    relayout_due: bool,
+    follow_at: Instant,
+    watcher: Watcher,
+    cover_dirty: bool,
+    /// What the island was last told.
+    covered: bool,
     msb_first: bool,
     has_shape: bool,
     has_randr: bool,
@@ -199,7 +232,11 @@ impl<'c> Window<'c> {
         )
         .map_err(text)?;
 
-        let layout = query_layout(conn, root, has_randr)?;
+        let Screen {
+            layout,
+            monitor,
+            monitors,
+        } = query_screen(conn, root, has_randr, Display::Main)?;
         let colormap = conn.generate_id().map_err(text)?;
         conn.create_colormap(xproto::ColormapAlloc::NONE, colormap, root, visual)
             .map_err(text)?;
@@ -240,6 +277,14 @@ impl<'c> Window<'c> {
             gc,
             atoms,
             layout,
+            monitor,
+            monitors,
+            placement: Placement::default(),
+            relayout_due: false,
+            follow_at: Instant::now(),
+            watcher: Watcher::default(),
+            cover_dirty: false,
+            covered: false,
             msb_first: setup.image_byte_order == xproto::ImageOrder::MSB_FIRST,
             has_shape,
             has_randr,
@@ -346,6 +391,9 @@ impl<'c> Window<'c> {
 
     fn event_loop(&mut self, island: &mut dyn Island, wake: &OwnedFd) -> Result<(), String> {
         self.update_compositor()?;
+        // Placed before mapping, so that it does not show up and then jump.
+        self.read_placement(island);
+        self.settle(island)?;
         // Shaped before mapping, so that no black rectangle ever shows.
         self.sync_shape(island)?;
         self.conn.map_window(self.id).map_err(text)?;
@@ -357,11 +405,13 @@ impl<'c> Window<'c> {
             }
 
             let mut count = [0; 8];
-            if rustix::io::read(wake, &mut count).is_ok()
-                && island.wake(Instant::now()) == Flow::Exit
-            {
-                return Ok(());
+            if rustix::io::read(wake, &mut count).is_ok() {
+                if island.wake(Instant::now()) == Flow::Exit {
+                    return Ok(());
+                }
+                self.read_placement(island);
             }
+            self.settle(island)?;
             self.sync_shape(island)?;
 
             let now = Instant::now();
@@ -387,7 +437,9 @@ impl<'c> Window<'c> {
                 self.handle(event, island)?;
                 continue;
             }
-            let timeout = due.and_then(|due| {
+            let follow = self.following().then_some(self.follow_at);
+            let next = due.into_iter().chain(follow).min();
+            let timeout = next.and_then(|due| {
                 Timespec::try_from(due.saturating_duration_since(Instant::now())).ok()
             });
             let mut fds = [
@@ -428,15 +480,29 @@ impl<'c> Window<'c> {
             }
             Event::PropertyNotify(e) if e.window == self.root => {
                 if e.atom == u32::from(xproto::AtomEnum::RESOURCE_MANAGER) {
-                    self.relayout()?;
+                    self.relayout_due = true;
+                } else if e.atom == self.atoms._NET_CURRENT_DESKTOP {
+                    self.cover_dirty = true;
                 } else if e.atom == self.atoms._NET_ACTIVE_WINDOW {
                     // Focus moving is when another window is likely to have
                     // been raised. Being obscured is not a reason to raise:
                     // the window on top may be a screen locker.
                     self.raise()?;
+                    self.cover_dirty = true;
                 }
             }
-            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.relayout()?,
+            Event::PropertyNotify(e)
+                if self.watcher.watches(e.window)
+                    && (e.atom == self.atoms._NET_WM_STATE
+                        || e.atom == self.atoms._NET_WM_DESKTOP) =>
+            {
+                self.cover_dirty = true;
+            }
+            Event::ConfigureNotify(e) if self.watcher.watches(e.window) => self.cover_dirty = true,
+            Event::MapNotify(e) if self.watcher.watches(e.window) => self.cover_dirty = true,
+            Event::UnmapNotify(e) if self.watcher.watches(e.window) => self.cover_dirty = true,
+            Event::DestroyNotify(e) if self.watcher.watches(e.window) => self.cover_dirty = true,
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.relayout_due = true,
             Event::XfixesSelectionNotify(e) if e.selection == self.compositor_atom => {
                 self.update_compositor()?;
             }
@@ -560,8 +626,67 @@ impl<'c> Window<'c> {
         Ok(())
     }
 
+    fn read_placement(&mut self, island: &dyn Island) {
+        let placement = island.placement();
+        if placement.display != self.placement.display {
+            self.relayout_due = true;
+        }
+        if placement.watch_fullscreen != self.placement.watch_fullscreen {
+            self.cover_dirty = true;
+        }
+        self.placement = placement;
+    }
+
+    /// Whether the pointer has to be looked for. Not while it is on the island
+    /// or held down: the window must not move then.
+    fn following(&self) -> bool {
+        self.placement.display == Display::Pointer
+            && self.monitors > 1
+            && !self.pressed
+            && !self.hovering
+    }
+
+    /// Catches up with the pointer, the monitors, and what covers ours.
+    fn settle(&mut self, island: &mut dyn Island) -> Result<(), String> {
+        let now = Instant::now();
+        if self.following() && now >= self.follow_at {
+            self.follow_at = now + FOLLOW_EVERY;
+            if pointer_position(self.conn, self.root)?.is_some_and(|at| !self.monitor.contains(at))
+            {
+                self.relayout_due = true;
+            }
+        }
+        if self.relayout_due && !self.pressed {
+            self.relayout_due = false;
+            self.relayout()?;
+        }
+        if std::mem::take(&mut self.cover_dirty) {
+            let covered = if self.placement.watch_fullscreen {
+                self.watcher
+                    .check(self.conn, self.root, self.id, &self.atoms, self.monitor)?
+            } else {
+                self.watcher.stop(self.conn)?;
+                false
+            };
+            if covered != self.covered {
+                self.covered = covered;
+                island.set_covered(covered, Instant::now());
+            }
+        }
+        Ok(())
+    }
+
     fn relayout(&mut self) -> Result<(), String> {
-        let layout = query_layout(self.conn, self.root, self.has_randr)?;
+        let Screen {
+            layout,
+            monitor,
+            monitors,
+        } = query_screen(self.conn, self.root, self.has_randr, self.placement.display)?;
+        self.monitors = monitors;
+        if monitor != self.monitor {
+            self.monitor = monitor;
+            self.cover_dirty = true;
+        }
         if layout == self.layout {
             return Ok(());
         }
@@ -664,13 +789,29 @@ impl<'c> Window<'c> {
     }
 }
 
-/// Where the window belongs now: top center of the primary monitor, or of the
-/// first one, at the desktop's scale.
-fn query_layout(
+/// `None` when the pointer is on another X screen.
+fn pointer_position(
+    conn: &RustConnection,
+    root: xproto::Window,
+) -> Result<Option<(i32, i32)>, String> {
+    let pointer = conn
+        .query_pointer(root)
+        .map_err(text)?
+        .reply()
+        .map_err(text)?;
+    Ok(pointer
+        .same_screen
+        .then(|| (i32::from(pointer.root_x), i32::from(pointer.root_y))))
+}
+
+/// Where the window belongs now: top center of the chosen monitor, at the
+/// desktop's scale.
+fn query_screen(
     conn: &RustConnection,
     root: xproto::Window,
     has_randr: bool,
-) -> Result<Layout, String> {
+    display: Display,
+) -> Result<Screen, String> {
     let dpi = x11rb::resource_manager::new_from_default(conn)
         .ok()
         .and_then(|db| db.get_value::<f64>("Xft.dpi", "Xft.Dpi").ok().flatten());
@@ -679,25 +820,40 @@ fn query_layout(
     let width = (WINDOW_WIDTH * scale).round() as u16;
     let height = (WINDOW_HEIGHT * scale).round() as u16;
 
-    let monitor = if has_randr {
-        let mut monitors = conn
-            .randr_get_monitors(root, true)
+    let mut monitors = if has_randr {
+        conn.randr_get_monitors(root, true)
             .map_err(text)?
             .reply()
             .map_err(text)?
-            .monitors;
-        let primary = monitors.iter().position(|m| m.primary).unwrap_or(0);
-        (primary < monitors.len()).then(|| monitors.swap_remove(primary))
+            .monitors
     } else {
-        None
+        Vec::new()
     };
-    let (left, top, monitor_width, hz) = match monitor {
-        Some(m) => {
-            let hz = m
+    let areas: Vec<_> = monitors
+        .iter()
+        .map(|m| {
+            let bounds = Bounds {
+                x: i32::from(m.x),
+                y: i32::from(m.y),
+                width: i32::from(m.width),
+                height: i32::from(m.height),
+            };
+            (bounds, m.primary)
+        })
+        .collect();
+    let pointer = match display {
+        Display::Pointer => pointer_position(conn, root)?,
+        Display::Main => None,
+    };
+    let count = areas.len().max(1);
+    let (monitor, hz) = match pick_monitor(&areas, pointer) {
+        Some(index) => {
+            let chosen = monitors.swap_remove(index);
+            let hz = chosen
                 .outputs
                 .first()
                 .and_then(|&output| refresh_rate(conn, root, output));
-            (m.x, m.y, m.width, hz)
+            (areas[index].0, hz)
         }
         None => {
             let geometry = conn
@@ -705,18 +861,29 @@ fn query_layout(
                 .map_err(text)?
                 .reply()
                 .map_err(text)?;
-            (0, 0, geometry.width, None)
+            let bounds = Bounds {
+                x: 0,
+                y: 0,
+                width: i32::from(geometry.width),
+                height: i32::from(geometry.height),
+            };
+            (bounds, None)
         }
     };
-    let x = i32::from(left) + (i32::from(monitor_width) - i32::from(width)) / 2;
+    let x = monitor.x + (monitor.width - i32::from(width)) / 2;
     let hz = hz.unwrap_or(60.0).clamp(60.0, 240.0);
-    Ok(Layout {
-        x: x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
-        y: top,
-        width,
-        height,
-        scale,
-        frame: Duration::from_secs_f64(1.0 / hz),
+    let coordinate = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    Ok(Screen {
+        layout: Layout {
+            x: coordinate(x),
+            y: coordinate(monitor.y),
+            width,
+            height,
+            scale,
+            frame: Duration::from_secs_f64(1.0 / hz),
+        },
+        monitor,
+        monitors: count,
     })
 }
 

@@ -3,11 +3,17 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 //! A layer-shell surface on the overlay layer, drawn through wl_shm.
+//!
+//! A client cannot learn where the pointer is. For [`Display::Pointer`] the
+//! surface goes where the compositor puts it, usually the focused output, and
+//! follows the focused window only where the toplevel protocol names one.
 
 mod logic;
+mod toplevel;
 
 use capsule_core::{
-    BuildIsland, Canvas, Flow, Island, NextFrame, PointerEvent, Waker, WINDOW_HEIGHT, WINDOW_WIDTH,
+    BuildIsland, Canvas, Display, Flow, Island, NextFrame, Placement, PointerEvent, Waker,
+    WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use logic::{Backoff, Tracker};
 use smithay_client_toolkit::{
@@ -47,7 +53,7 @@ use smithay_client_toolkit::{
     shell::{
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-            LayerSurfaceConfigure,
+            LayerSurfaceConfigure, SurfaceKind,
         },
         WaylandSurface,
     },
@@ -63,6 +69,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use toplevel::{Handle, Toplevels};
 
 /// A frame callback this late means the output is off or the surface hidden;
 /// pending changes are then drawn without it.
@@ -167,9 +174,15 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
         mouse: Tracker::default(),
         finger: Tracker::default(),
         finger_id: None,
+        placement: Placement::default(),
+        toplevels: None,
+        toplevels_tried: false,
+        covering: None,
+        covered: false,
         woken: false,
         exit: false,
     };
+    app.read_placement();
 
     loop {
         let timeout = app.step()?;
@@ -212,6 +225,12 @@ struct Window {
     redraw: bool,
     frame_pending: Option<Instant>,
     region: Option<Option<[i32; 4]>>,
+    layer_kind: Layer,
+    /// The display setting it was created under.
+    display: Display,
+    /// The output asked for; `None` leaves the choice to the compositor.
+    requested: Option<wl_output::WlOutput>,
+    entered: Vec<wl_output::WlOutput>,
 }
 
 impl Drop for Window {
@@ -233,6 +252,14 @@ impl Window {
             self.scale = scale;
             self.buffers = [None, None];
             self.redraw = true;
+        }
+    }
+
+    /// Layer-shell 1 cannot change a surface's layer.
+    fn can_change_layer(&self) -> bool {
+        match self.layer.kind() {
+            SurfaceKind::Wlr(surface) => surface.version() >= 2,
+            _ => false,
         }
     }
 
@@ -278,6 +305,13 @@ struct App {
     mouse: Tracker,
     finger: Tracker,
     finger_id: Option<i32>,
+    placement: Placement,
+    toplevels: Option<Toplevels>,
+    toplevels_tried: bool,
+    /// The toplevel that covers our output.
+    covering: Option<Handle>,
+    /// What the island was last told.
+    covered: bool,
     woken: bool,
     exit: bool,
 }
@@ -286,12 +320,17 @@ impl App {
     /// Does whatever is due and returns how long the loop may sleep.
     fn step(&mut self) -> Result<Option<Duration>, String> {
         let now = Instant::now();
-        if std::mem::take(&mut self.woken) && self.island.wake(now) == Flow::Exit {
-            self.exit = true;
+        if std::mem::take(&mut self.woken) {
+            if self.island.wake(now) == Flow::Exit {
+                self.exit = true;
+            } else {
+                self.read_placement();
+            }
         }
         if self.exit {
             return Ok(None);
         }
+        self.report_cover();
         let Some(window) = self.window.as_mut() else {
             if now < self.retry_at {
                 return Ok(Some(self.retry_at - now));
@@ -302,6 +341,12 @@ impl App {
         if !window.configured {
             return Ok(None);
         }
+        if self.replace_surface(now) {
+            return Ok(None);
+        }
+        let Some(window) = self.window.as_mut() else {
+            return Ok(Some(Duration::ZERO));
+        };
 
         let due = if window.redraw {
             Some(now)
@@ -335,7 +380,112 @@ impl App {
         Ok(wait)
     }
 
+    fn read_placement(&mut self) {
+        self.placement = self.island.placement();
+        let needed = self.placement.watch_fullscreen || self.placement.display == Display::Pointer;
+        if needed && !self.toplevels_tried {
+            self.toplevels_tried = true;
+            self.toplevels = Toplevels::bind(&self.registry, &self.qh);
+        }
+    }
+
+    fn live(&self, output: &wl_output::WlOutput) -> bool {
+        self.outputs.outputs().any(|o| &o == output)
+    }
+
+    /// The output the surface is on, as far as known.
+    fn island_output(&self) -> Option<wl_output::WlOutput> {
+        let window = self.window.as_ref()?;
+        let known = window.entered.last().or(window.requested.as_ref());
+        if let Some(output) = known.filter(|o| self.live(o)) {
+            return Some(output.clone());
+        }
+        let mut all = self.outputs.outputs();
+        all.next().filter(|_| all.next().is_none())
+    }
+
+    fn report_cover(&mut self) {
+        let covered = match &self.toplevels {
+            Some(toplevels) if self.placement.watch_fullscreen => {
+                // Between two surfaces the last answer stands.
+                let Some(output) = self.island_output() else {
+                    return;
+                };
+                self.covering = logic::covering(&toplevels.seen(), &output, self.covering.as_ref());
+                self.covering.is_some()
+            }
+            _ => {
+                self.covering = None;
+                false
+            }
+        };
+        if covered != self.covered {
+            self.covered = covered;
+            self.island.set_covered(covered, Instant::now());
+        }
+    }
+
+    fn wanted_layer(&self) -> Layer {
+        let watch = self.placement.watch_fullscreen;
+        if logic::yields_to_fullscreen(watch, self.toplevels.is_some()) {
+            Layer::Top
+        } else {
+            Layer::Overlay
+        }
+    }
+
+    /// Brings the surface in line with the placement: changes its layer, or
+    /// makes a new one for another output. True when it did the latter.
+    fn replace_surface(&mut self, now: Instant) -> bool {
+        let layer = self.wanted_layer();
+        let several = self.outputs.outputs().nth(1).is_some();
+        let island = self.island_output();
+        let display = self.placement.display;
+        let moved = display == Display::Pointer
+            && self
+                .toplevels
+                .as_ref()
+                .zip(island.as_ref())
+                .and_then(|(t, island)| logic::follow(&t.seen(), island).cloned())
+                .is_some_and(|target| self.live(&target));
+        let Some(window) = self.window.as_mut() else {
+            return false;
+        };
+        if window.layer_kind != layer && window.can_change_layer() {
+            window.layer.set_layer(layer);
+            window.layer.commit();
+            window.layer_kind = layer;
+        }
+        if window.display != display && !several {
+            window.display = display;
+        }
+        let asked = window.layer_kind != layer || window.display != display;
+        if !asked && !moved {
+            return false;
+        }
+        // A changed setting waits only for the button; following the focus
+        // also leaves a surface alone while the pointer is on it.
+        let hit = self.island.hit_region();
+        let held = self.mouse.pressed() || self.finger.pressed();
+        if held || (!asked && (self.mouse.busy(hit) || self.finger.busy(hit))) {
+            return false;
+        }
+        self.abort_mouse();
+        self.abort_touch();
+        self.window = None;
+        self.window = Some(self.create_window(now));
+        true
+    }
+
     fn create_window(&mut self, now: Instant) -> Window {
+        let display = self.placement.display;
+        let requested = match (&self.toplevels, display) {
+            (Some(toplevels), Display::Pointer) => logic::active_output(&toplevels.seen())
+                .filter(|o| self.live(o))
+                .cloned(),
+            _ => None,
+        };
+        let layer_kind = self.wanted_layer();
         let surface = self.compositor.create_surface(&self.qh);
         let (fractional, viewport) = match &self.scaling {
             Some((manager, viewporter)) => {
@@ -349,9 +499,9 @@ impl App {
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             surface,
-            Layer::Overlay,
+            layer_kind,
             Some("livecapsule"),
-            None,
+            requested.as_ref(),
         );
         layer.set_anchor(Anchor::TOP);
         layer.set_size(WINDOW_WIDTH as u32, WINDOW_HEIGHT as u32);
@@ -369,6 +519,10 @@ impl App {
             redraw: true,
             frame_pending: None,
             region: None,
+            layer_kind,
+            display,
+            requested,
+            entered: Vec::new(),
         };
         window.set_region(
             &self.compositor,
@@ -549,18 +703,28 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some(window) = self.window.as_mut() {
+            if window.layer.wl_surface() == surface {
+                window.entered.push(output.clone());
+            }
+        }
     }
 
     fn surface_leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if let Some(window) = self.window.as_mut() {
+            if window.layer.wl_surface() == surface {
+                window.entered.retain(|o| o != output);
+            }
+        }
     }
 }
 

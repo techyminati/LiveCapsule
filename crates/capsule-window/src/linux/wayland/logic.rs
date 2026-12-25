@@ -3,7 +3,8 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 //! The parts of the Wayland backend that need no compositor: sizes, pixel
-//! order, input regions, reconnect pacing, and pointer bookkeeping.
+//! order, input regions, reconnect pacing, pointer bookkeeping, and what other
+//! windows mean for the island.
 
 use capsule_core::{PointerEvent, Rect, WINDOW_HEIGHT, WINDOW_WIDTH};
 use std::time::Duration;
@@ -41,6 +42,82 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+}
+
+/// What a zwlr_foreign_toplevel_handle_v1 says about its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Status {
+    pub minimized: bool,
+    pub activated: bool,
+    pub fullscreen: bool,
+}
+
+/// Reads the handle's `state` array of native-endian values.
+pub fn status(states: &[u8]) -> Status {
+    let mut status = Status::default();
+    for &value in states.as_chunks::<4>().0 {
+        match u32::from_ne_bytes(value) {
+            1 => status.minimized = true,
+            2 => status.activated = true,
+            3 => status.fullscreen = true,
+            _ => {}
+        }
+    }
+    status
+}
+
+/// One window of another app, and the outputs it is on.
+pub struct Seen<'a, K, O> {
+    pub id: &'a K,
+    pub status: Status,
+    pub outputs: &'a [O],
+}
+
+/// Which window covers the island's output. The protocol says nothing about
+/// workspaces, so a fullscreen window counts while it is activated, and then
+/// for as long as the focus is on another output.
+pub fn covering<K: Clone + PartialEq, O: PartialEq>(
+    windows: &[Seen<'_, K, O>],
+    island: &O,
+    previous: Option<&K>,
+) -> Option<K> {
+    let covers = |w: &&Seen<'_, K, O>| {
+        w.status.fullscreen && !w.status.minimized && w.outputs.contains(island)
+    };
+    if let Some(window) = windows.iter().filter(covers).find(|w| w.status.activated) {
+        return Some(window.id.clone());
+    }
+    let focus_elsewhere = windows
+        .iter()
+        .any(|w| w.status.activated && !w.outputs.contains(island));
+    windows
+        .iter()
+        .filter(covers)
+        .find(|w| focus_elsewhere && Some(w.id) == previous)
+        .map(|w| w.id.clone())
+}
+
+/// The output of the window in use.
+pub fn active_output<'a, K, O>(windows: &[Seen<'a, K, O>]) -> Option<&'a O> {
+    windows
+        .iter()
+        .find(|w| w.status.activated)
+        .and_then(|w| w.outputs.first())
+}
+
+/// The output to move to, when the window in use is not on the island's.
+pub fn follow<'a, K, O: PartialEq>(windows: &[Seen<'a, K, O>], island: &O) -> Option<&'a O> {
+    let active = windows.iter().find(|w| w.status.activated)?;
+    if active.outputs.contains(island) {
+        return None;
+    }
+    active.outputs.first()
+}
+
+/// Without the toplevel protocol the compositor's stacking does the hiding: it
+/// draws fullscreen windows above the `top` layer and below `overlay`.
+pub fn yields_to_fullscreen(watch_fullscreen: bool, has_toplevels: bool) -> bool {
+    watch_fullscreen && !has_toplevels
 }
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);
@@ -118,6 +195,15 @@ impl Tracker {
             .then_some(PointerEvent::Left)
     }
 
+    pub fn pressed(&self) -> bool {
+        self.pressed
+    }
+
+    /// Held down, or on the island: not the moment to move the surface.
+    pub fn busy(&self, hit: Rect) -> bool {
+        self.pressed || (self.inside && hit.contains(self.x, self.y))
+    }
+
     pub fn position(&self) -> (f32, f32) {
         (self.x, self.y)
     }
@@ -174,6 +260,64 @@ mod tests {
         }
         assert_eq!(backoff.next(Duration::ZERO), LAST_RETRY);
         assert_eq!(backoff.next(Duration::from_secs(60)), FIRST_RETRY);
+    }
+
+    fn seen<'a>(id: &'a u8, states: &[u32], outputs: &'a [u8]) -> Seen<'a, u8, u8> {
+        let bytes: Vec<u8> = states.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        Seen {
+            id,
+            status: status(&bytes),
+            outputs,
+        }
+    }
+
+    #[test]
+    fn states_are_read_from_the_array() {
+        assert_eq!(seen(&1, &[], &[]).status, Status::default());
+        let both = seen(&1, &[2, 3, 9], &[]).status;
+        assert!(both.activated && both.fullscreen && !both.minimized);
+        assert!(seen(&1, &[1], &[]).status.minimized);
+    }
+
+    #[test]
+    fn fullscreen_counts_on_our_output_and_while_focus_is_away() {
+        let game = |states| seen(&1, states, &[0]);
+        let other = |states, outputs| seen(&2, states, outputs);
+        assert_eq!(covering(&[game(&[2, 3])], &0, None), Some(1));
+        assert_eq!(covering(&[game(&[2, 3])], &7, None), None);
+        assert_eq!(covering(&[game(&[1, 2, 3])], &0, None), None);
+        // Not focused: it may be on a hidden workspace.
+        assert_eq!(covering(&[game(&[3])], &0, Some(&1)), None);
+        let away = [game(&[3]), other(&[2], &[5])];
+        assert_eq!(covering(&away, &0, Some(&1)), Some(1));
+        assert_eq!(covering(&away, &0, None), None);
+        let here = [game(&[3]), other(&[2], &[0])];
+        assert_eq!(covering(&here, &0, Some(&1)), None);
+    }
+
+    #[test]
+    fn the_island_follows_the_focused_window() {
+        let windows = [seen(&1, &[], &[4]), seen(&2, &[2], &[5, 6])];
+        assert_eq!(active_output(&windows), Some(&5));
+        assert_eq!(follow(&windows, &4), Some(&5));
+        assert_eq!(follow(&windows, &6), None);
+        assert_eq!(follow(&windows[..1], &5), None);
+        assert!(yields_to_fullscreen(true, false));
+        assert!(!yields_to_fullscreen(true, true));
+        assert!(!yields_to_fullscreen(false, false));
+    }
+
+    #[test]
+    fn the_surface_stays_put_while_in_use() {
+        let mut tracker = Tracker::default();
+        assert!(!tracker.busy(HIT));
+        tracker.enter(200.0, 20.0);
+        assert!(tracker.busy(HIT));
+        tracker.press(200.0, 20.0);
+        tracker.leave();
+        assert!(tracker.busy(HIT));
+        tracker.release(10.0, 200.0);
+        assert!(!tracker.busy(HIT));
     }
 
     #[test]

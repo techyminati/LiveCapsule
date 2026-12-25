@@ -2,7 +2,8 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Pure arithmetic for the X11 backend: scale, shapes, pixels, and uploads.
+//! The pure parts of the X11 backend: scale, shapes, pixels, uploads, which
+//! monitor to use, and what covers it.
 
 use capsule_core::Rect;
 
@@ -15,6 +16,91 @@ pub fn scale_from(gdk_scale: Option<&str>, xft_dpi: Option<f64>) -> f32 {
         .or_else(|| xft_dpi.filter(usable).map(|dpi| dpi / 96.0))
         .unwrap_or(1.0)
         .clamp(1.0, 4.0) as f32
+}
+
+/// A rectangle on the root window, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Bounds {
+    pub fn contains(&self, (x, y): (i32, i32)) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    fn center(&self) -> (i32, i32) {
+        (self.x + self.width / 2, self.y + self.height / 2)
+    }
+
+    fn encloses(&self, other: &Self) -> bool {
+        self.x <= other.x
+            && self.y <= other.y
+            && self.x + self.width >= other.x + other.width
+            && self.y + self.height >= other.y + other.height
+    }
+}
+
+/// The index of the monitor under the pointer, else of the primary one, else of
+/// the first. Each monitor comes with whether it is primary.
+pub fn pick_monitor(monitors: &[(Bounds, bool)], pointer: Option<(i32, i32)>) -> Option<usize> {
+    pointer
+        .and_then(|at| monitors.iter().position(|(bounds, _)| bounds.contains(at)))
+        .or_else(|| monitors.iter().position(|&(_, primary)| primary))
+        .or_else(|| (!monitors.is_empty()).then_some(0))
+}
+
+/// What is known about a window that may be fullscreen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Candidate {
+    pub bounds: Bounds,
+    /// Mapped, not minimized, and on the current workspace.
+    pub shown: bool,
+    /// The desktop, a dock, or our own window.
+    pub ignored: bool,
+    /// `_NET_WM_STATE_FULLSCREEN`.
+    pub fullscreen: bool,
+    pub maximized: bool,
+    /// Override-redirect or without decorations.
+    pub bare: bool,
+}
+
+impl Candidate {
+    pub fn covers(&self, monitor: &Bounds) -> bool {
+        if !self.shown || self.ignored {
+            false
+        } else if self.fullscreen {
+            self.bounds.encloses(monitor)
+        } else {
+            // Old games only size a bare window to the screen. A maximized one
+            // may do the same where there is no panel, and does not count.
+            self.bare && !self.maximized && self.bounds == *monitor
+        }
+    }
+}
+
+/// Which window covers `monitor`. `previous` is the one that did last time: it
+/// still does while the focus is on another monitor.
+pub fn covering<K: Copy>(
+    active: Option<(K, Candidate)>,
+    previous: Option<(K, Candidate)>,
+    monitor: &Bounds,
+) -> Option<K> {
+    let (id, window) = active?;
+    if window.covers(monitor) {
+        return Some(id);
+    }
+    previous
+        .filter(|(_, old)| old.covers(monitor) && !monitor.contains(window.bounds.center()))
+        .map(|(id, _)| id)
+}
+
+/// Whether `_MOTIF_WM_HINTS` asks for no decorations at all.
+pub fn undecorated(motif_hints: &[u32]) -> bool {
+    matches!(motif_hints, [flags, _, 0, ..] if flags & 2 != 0)
 }
 
 /// A rectangle in physical pixels.
@@ -111,6 +197,99 @@ mod tests {
             width,
             height,
         }
+    }
+
+    fn bounds(x: i32, y: i32, width: i32, height: i32) -> Bounds {
+        Bounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn window(bounds: Bounds) -> Candidate {
+        Candidate {
+            bounds,
+            shown: true,
+            ..Candidate::default()
+        }
+    }
+
+    #[test]
+    fn the_monitor_under_the_pointer_wins_over_the_primary() {
+        let monitors = [
+            (bounds(0, 0, 1920, 1080), false),
+            (bounds(1920, 0, 2560, 1440), true),
+        ];
+        assert_eq!(pick_monitor(&monitors, None), Some(1));
+        assert_eq!(pick_monitor(&monitors, Some((5, 5))), Some(0));
+        assert_eq!(pick_monitor(&monitors, Some((1920, 0))), Some(1));
+        assert_eq!(pick_monitor(&monitors, Some((5, 1200))), Some(1));
+        assert_eq!(pick_monitor(&monitors[..1], None), Some(0));
+        assert_eq!(pick_monitor(&[], Some((0, 0))), None);
+    }
+
+    #[test]
+    fn only_fullscreen_or_bare_screen_sized_windows_cover() {
+        let monitor = bounds(1920, 0, 1920, 1080);
+        let fullscreen = Candidate {
+            fullscreen: true,
+            ..window(monitor)
+        };
+        assert!(fullscreen.covers(&monitor));
+        assert!(!fullscreen.covers(&bounds(0, 0, 1920, 1080)));
+        assert!(!Candidate {
+            shown: false,
+            ..fullscreen
+        }
+        .covers(&monitor));
+        assert!(!Candidate {
+            ignored: true,
+            ..fullscreen
+        }
+        .covers(&monitor));
+        let bare = Candidate {
+            bare: true,
+            ..window(monitor)
+        };
+        assert!(bare.covers(&monitor));
+        assert!(!window(monitor).covers(&monitor));
+        assert!(!Candidate {
+            maximized: true,
+            ..bare
+        }
+        .covers(&monitor));
+        assert!(!Candidate {
+            bounds: bounds(0, 0, 3840, 1080),
+            ..bare
+        }
+        .covers(&monitor));
+    }
+
+    #[test]
+    fn a_cover_stays_while_the_focus_is_on_another_monitor() {
+        let monitor = bounds(0, 0, 1920, 1080);
+        let game = Candidate {
+            fullscreen: true,
+            ..window(monitor)
+        };
+        let here = window(bounds(100, 100, 800, 600));
+        let there = window(bounds(2000, 100, 800, 600));
+        assert_eq!(covering(Some((1, game)), None, &monitor), Some(1));
+        let old = Some((1, game));
+        assert_eq!(covering(Some((2, there)), old, &monitor), Some(1));
+        assert_eq!(covering(Some((2, here)), old, &monitor), None);
+        assert_eq!(covering(None, old, &monitor), None);
+        assert_eq!(covering(Some((2, there)), None, &monitor), None);
+    }
+
+    #[test]
+    fn motif_hints_without_decorations() {
+        assert!(undecorated(&[2, 0, 0, 0, 0]));
+        assert!(!undecorated(&[2, 0, 1, 0, 0]));
+        assert!(!undecorated(&[1, 0, 0, 0, 0]));
+        assert!(!undecorated(&[]));
     }
 
     #[test]
