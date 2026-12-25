@@ -4,6 +4,7 @@
 
 //! The island itself: which presentation to show, how it moves, what it draws.
 
+mod files;
 mod model;
 mod scene;
 mod spring;
@@ -11,9 +12,11 @@ mod tween;
 
 use capsule_core::*;
 use capsule_draw::{artwork::Artwork, Color};
-use model::{Alert, Model, Presentation};
+use files::Tile;
+use model::{Activity, Alert, FocusPlan, Model, Presentation};
 use scene::{Control, Painter, Stage};
 use spring::Spring;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tween::Tween;
@@ -26,6 +29,8 @@ const CLOCK_FRAME: Duration = Duration::from_millis(250);
 const PULSE: f32 = 1.0;
 /// How far the circle travels from inside the pill's end.
 const SPLIT: f32 = scene::BUBBLE + scene::BUBBLE_GAP;
+/// A press that travels this far on the shelf drags the files away.
+const DRAG: f32 = 4.0;
 /// Title marquee: pause, then points per second.
 const SCROLL_WAIT: f32 = 1.2;
 const SCROLL_SPEED: f32 = 30.0;
@@ -56,6 +61,22 @@ pub enum Action {
     Media(MediaCommand),
     /// An address for the browser.
     Open(String),
+    /// A document for its own app.
+    OpenFile(PathBuf),
+    /// Any other file, to be shown in its folder and not opened.
+    Reveal(PathBuf),
+    /// Mute the microphone, or stop muting it.
+    Mute(bool),
+}
+
+impl Action {
+    fn file(path: PathBuf) -> Self {
+        if files::is_document(&path) {
+            Self::OpenFile(path)
+        } else {
+            Self::Reveal(path)
+        }
+    }
 }
 
 pub struct IslandView {
@@ -93,6 +114,13 @@ pub struct IslandView {
     titles_alpha: Tween,
     meeting_alpha: Tween,
     meeting_card_alpha: Tween,
+    download_alpha: Tween,
+    shelf_alpha: Tween,
+    shelf_card_alpha: Tween,
+    /// The microphone in place of its dot.
+    badge: Tween,
+    /// Play and pause changing places.
+    replaced: Tween,
     swap: Tween,
 
     shown: Shown,
@@ -107,11 +135,21 @@ pub struct IslandView {
     minutes: i64,
     /// Points that the title and artist take up side by side.
     titles_width: f32,
-    /// The open card, or the last one, is one of the short ones.
-    short_card: bool,
+    /// The open card, or the last one.
+    card: Presentation,
+    /// What the circle holds, kept while it fades out. The same goes for the
+    /// rest here.
+    beside: Option<Activity>,
+    loading: scene::Loading,
+    arrived: scene::Arrived,
+    tiles: Vec<Tile>,
+    dropping: bool,
+    /// Whether the music plays and the timer runs, as last drawn.
+    going: (bool, bool),
     done_since: Instant,
     pointer: Option<(f32, f32)>,
     pressed: Option<Control>,
+    pressed_at: (f32, f32),
     expanded_since: Option<Instant>,
     title_overflow: f32,
 }
@@ -147,6 +185,11 @@ impl IslandView {
             titles_alpha: clear,
             meeting_alpha: clear,
             meeting_card_alpha: clear,
+            download_alpha: clear,
+            shelf_alpha: clear,
+            shelf_card_alpha: clear,
+            badge: clear,
+            replaced: Tween::new(1.0, now),
             swap: Tween::new(1.0, now),
             shown: Shown::default(),
             previous: None,
@@ -156,10 +199,17 @@ impl IslandView {
             meeting: None,
             minutes: 0,
             titles_width: 0.0,
-            short_card: false,
+            card: Presentation::Expanded,
+            beside: None,
+            loading: scene::Loading::default(),
+            arrived: scene::Arrived::default(),
+            tiles: Vec::new(),
+            dropping: false,
+            going: (false, false),
             done_since: now,
             pointer: None,
             pressed: None,
+            pressed_at: (0.0, 0.0),
             expanded_since: None,
             title_overflow: 0.0,
         };
@@ -239,6 +289,99 @@ impl IslandView {
         self.sync(now);
     }
 
+    /// Whether the microphone is muted; `None` when it cannot be.
+    pub fn set_microphone(&mut self, muted: Option<bool>, now: Instant) {
+        self.step(now);
+        self.model.set_microphone(muted, now);
+        self.sync(now);
+    }
+
+    /// Asks for the opposite of what the microphone is now. The island changes
+    /// once the system says that it did.
+    pub fn toggle_microphone(&self) -> Option<Action> {
+        self.model.microphone.map(|muted| Action::Mute(!muted))
+    }
+
+    /// Everything that is being downloaded, the oldest first.
+    pub fn set_downloads(&mut self, downloads: Vec<Download>, now: Instant) {
+        self.step(now);
+        if !downloads.is_empty() {
+            let fraction = Model::loaded(&downloads);
+            self.loading = scene::Loading {
+                fraction,
+                amount: fraction.map_or_else(
+                    || files::size(downloads.iter().map(|d| d.received).sum()),
+                    |f| format!("{}%", (f * 100.0) as u8),
+                ),
+                name: match downloads.as_slice() {
+                    [one] if !one.name.is_empty() => one.name.clone(),
+                    [_] => "Download".into(),
+                    more => format!("{} downloads", more.len()),
+                },
+            };
+        }
+        self.model.set_downloads(downloads);
+        self.sync(now);
+    }
+
+    pub fn set_downloaded(&mut self, file: Downloaded, now: Instant) {
+        self.step(now);
+        self.arrived = scene::Arrived {
+            name: file.name.clone(),
+            opens: files::is_document(&file.path),
+        };
+        self.model.set_downloaded(file, now);
+        self.sync(now);
+    }
+
+    /// Files that are dragged onto the island, or that it gave away.
+    pub fn files(&mut self, event: FileDrag, now: Instant) {
+        self.step(now);
+        self.pointer = None;
+        self.pressed = None;
+        match event {
+            FileDrag::Over { .. } => self.model.drag_over(),
+            FileDrag::Left => self.model.drag_left(now),
+            FileDrag::Dropped { files, .. } => self.model.dropped(files, now),
+            FileDrag::Ended { taken } => self.model.drag_ended(taken, now),
+        }
+        self.sync(now);
+    }
+
+    /// The files to drag to another app, once a press on the shelf has become a
+    /// drag. [`FileDrag::Ended`] has to follow.
+    pub fn take_drag(&mut self, now: Instant) -> Option<Vec<PathBuf>> {
+        let Some(Control::Tile(index)) = self.pressed else {
+            return None;
+        };
+        let (x, y) = self.pointer?;
+        if (x - self.pressed_at.0).hypot(y - self.pressed_at.1) < DRAG {
+            return None;
+        }
+        self.step(now);
+        self.pressed = None;
+        self.pointer = None;
+        let files = self.model.begin_drag(index);
+        self.sync(now);
+        files
+    }
+
+    pub fn open_shelf(&mut self, now: Instant) {
+        self.step(now);
+        self.model.offer_shelf(now);
+        self.sync(now);
+    }
+
+    pub fn clear_shelf(&mut self, now: Instant) {
+        self.step(now);
+        self.model.clear_shelf();
+        self.sync(now);
+    }
+
+    pub fn has_files(&self) -> bool {
+        !self.model.shelf.is_empty()
+    }
+
     /// Whether a fullscreen app covers the display.
     pub fn set_covered(&mut self, covered: bool, now: Instant) {
         self.step(now);
@@ -251,6 +394,26 @@ impl IslandView {
         self.step(now);
         self.model.start_timer(length, now);
         self.sync(now);
+    }
+
+    /// Rounds of work with breaks between them. Replaces any running timer.
+    pub fn start_focus(&mut self, work: Duration, rest: Duration, rounds: u8, now: Instant) {
+        self.step(now);
+        self.model
+            .start_focus(FocusPlan { work, rest, rounds }, now);
+        self.sync(now);
+    }
+
+    /// Goes on to the next break or round at once.
+    pub fn skip_phase(&mut self, now: Instant) {
+        self.step(now);
+        self.model.skip_phase(now);
+        self.sync(now);
+    }
+
+    /// True while there are rounds of focus to skip through.
+    pub fn has_focus(&self) -> bool {
+        self.model.focus.is_some()
     }
 
     pub fn cancel_timer(&mut self, now: Instant) {
@@ -301,6 +464,7 @@ impl IslandView {
             PointerEvent::Down { x, y } => {
                 self.pointer = Some((x, y));
                 self.pressed = self.control_at(x, y);
+                self.pressed_at = (x, y);
                 if self.pressed == Some(Control::Progress) {
                     self.model.scrub = Some(0);
                     self.scrub_to(x);
@@ -330,7 +494,6 @@ impl IslandView {
         }
         let time = now.saturating_duration_since(self.born).as_secs_f32();
         let activity = self.activity.value.clamp(0.0, 1.0);
-        let presentation = self.model.presentation();
         let alert_size = self.alert_size();
         let frame = scene::Frame {
             stage: self.stage,
@@ -362,22 +525,30 @@ impl IslandView {
             dot: self.dot,
             dot_alpha: self.dot_alpha.value(now),
             note_alpha: self.note_alpha.value(now),
-            short_card: self.short_card,
+            card: self.card_size(self.card),
+            music_card: self.card == Presentation::Expanded,
             countdown: self.countdown,
             timer_alpha: self.timer_alpha.value(now),
             timer_card_alpha: self.timer_card_alpha.value(now),
             split: self.split.value,
             bubble_alpha: self.bubble_alpha.value(now),
+            beside: self.beside,
+            loading: &self.loading,
+            download_alpha: self.download_alpha.value(now),
+            arrived: &self.arrived,
+            tiles: &self.tiles,
+            shelf_alpha: self.shelf_alpha.value(now),
+            shelf_card_alpha: self.shelf_card_alpha.value(now),
+            dropping: self.dropping,
+            dragging: self.model.dragging,
+            muted: self.model.microphone == Some(true),
+            badge: self.badge.value(now),
+            replaced: self.replaced.value(now),
             pulse: self.pulse(now),
             bars: bars(time, activity),
             position_ms: self.model.position(now_ms()),
             title_scroll: self.title_scroll(now),
-            hover: match presentation {
-                Presentation::Expanded | Presentation::MeetingCard => {
-                    self.pointer.and_then(|(x, y)| self.control_at(x, y))
-                }
-                _ => None,
-            },
+            hover: self.hover(),
             press: self.press.value,
             pressed: self.pressed,
             bar_grow: self.bar.value.clamp(0.0, 1.0),
@@ -409,6 +580,11 @@ impl IslandView {
             &self.titles_alpha,
             &self.meeting_alpha,
             &self.meeting_card_alpha,
+            &self.download_alpha,
+            &self.shelf_alpha,
+            &self.shelf_card_alpha,
+            &self.badge,
+            &self.replaced,
             &self.swap,
         ];
         if springs.iter().any(|s| !s.settled()) || tweens.iter().any(|t| !t.done(now)) {
@@ -436,13 +612,14 @@ impl IslandView {
             }
         }
         let counting = matches!(presentation, Presentation::Timer | Presentation::TimerCard)
-            || self.model.minimal();
+            || self.model.beside() == Some(Activity::Timer);
         if let Some(change) = self.model.timer.and_then(|t| t.next_change(now)) {
             if counting {
                 at(change);
             }
         }
-        if presentation == Presentation::Alert(Alert::TimerDone) && !self.reduced_motion {
+        let pulsing = matches!(presentation, Presentation::Alert(a) if a.is_timer());
+        if pulsing && !self.reduced_motion {
             at(now + WAVE_FRAME);
         }
         let marquee = self
@@ -463,10 +640,10 @@ impl IslandView {
         }
     }
 
-    /// Hidden whatever happens. Only a timer that ends still shows over a
+    /// Hidden whatever happens. Only a countdown that ends still shows over a
     /// fullscreen app, because someone asked to be told.
     fn off(&self) -> bool {
-        let done = self.model.presentation() == Presentation::Alert(Alert::TimerDone);
+        let done = matches!(self.model.presentation(), Presentation::Alert(a) if a.is_timer());
         !self.settings.show_island || self.covered && self.settings.hide_in_fullscreen && !done
     }
 
@@ -475,7 +652,7 @@ impl IslandView {
             return Rect::default();
         }
         let pill = self.pill_region();
-        if !self.model.minimal() {
+        if self.model.beside().is_none() {
             return pill;
         }
         // One rectangle over both shapes; the gap between them is small.
@@ -548,13 +725,45 @@ impl IslandView {
                 seconds: timer.seconds(now),
                 fraction: timer.fraction(now),
                 paused: timer.paused(),
+                phase: timer.phase,
+                rounds: self.model.focus.map_or(0, |plan| plan.rounds),
             };
+        }
+        let going = (
+            self.model.playing(),
+            self.model.timer.is_some_and(|t| !t.paused()),
+        );
+        if going != self.going {
+            // Only worth watching on the card that shows it.
+            let seen = match presentation {
+                Presentation::Expanded => going.0 != self.going.0,
+                Presentation::TimerCard => going.1 != self.going.1,
+                _ => false,
+            };
+            if seen {
+                self.replaced = Tween::new(0.0, now);
+                self.replaced.aim(1.0, now, 0, 220);
+            }
+            self.going = going;
+        }
+        if let Some(beside) = self.model.beside() {
+            self.beside = Some(beside);
+        }
+        if presentation == Presentation::ShelfCard || !self.model.shelf.is_empty() {
+            self.dropping = self.model.dropping;
+            if !self
+                .tiles
+                .iter()
+                .eq(self.model.shelf.iter().map(|s| &s.tile))
+            {
+                self.tiles = self.model.shelf.iter().map(|s| s.tile.clone()).collect();
+            }
         }
         // First, so that the alert is known when the pill is sized for it.
         self.fade(now, visible);
         let expanded = presentation.is_card();
         if expanded {
-            self.short_card = presentation != Presentation::Expanded;
+            self.card = presentation;
         }
         let hovered = !expanded
             && self
@@ -568,13 +777,22 @@ impl IslandView {
             Presentation::Idle => self.stage.idle(),
             Presentation::Compact => self.stage.compact(),
             Presentation::Titles => self.stage.titles(self.titles_width),
-            Presentation::Expanded => self.stage.expanded(),
+            card if card.is_card() => self.card_size(card),
             Presentation::Alert(_) => self.alert_size(),
             Presentation::NotPlaying => self.stage.note(),
             Presentation::Timer => self.stage.timer(self.countdown.seconds >= 3600),
-            Presentation::Meeting => self.stage.timer(false),
-            Presentation::TimerCard | Presentation::MeetingCard => self.stage.short_card(),
+            // "1.2 GB" is as wide as a count in hours.
+            Presentation::Download => self.stage.timer(self.loading.fraction.is_none()),
+            _ => self.stage.timer(false),
         };
+        // Beside a housing the microphone needs more room than its dot.
+        if self.badge.to > 0.0 && self.stage.notch.is_some() && !expanded {
+            w += match presentation {
+                Presentation::Idle => 8.0,
+                Presentation::Alert(_) | Presentation::NotPlaying => 0.0,
+                _ => 20.0,
+            };
+        }
         let was_expanded = self.expanded_since.is_some();
         let (response, damping) = if self.hidden {
             (0.35, 1.0)
@@ -608,10 +826,11 @@ impl IslandView {
                     | Control::Pause
                     | Control::Cancel
                     | Control::Join
+                    | Control::Tile(_)
             )
         );
         // Without motion the circle stays put and only fades.
-        let out = self.model.minimal() || self.reduced_motion;
+        let out = self.model.beside().is_some() || self.reduced_motion;
         self.split
             .retarget(if out { SPLIT } else { 0.0 }, 0.45, 0.72);
         if let Some(volume) = self.model.volume {
@@ -657,6 +876,7 @@ impl IslandView {
     fn fade(&mut self, now: Instant, media_visible: bool) {
         let presentation = self.model.presentation();
         let reduced = self.reduced_motion;
+        let on_mic = self.hover() == Some(Control::Microphone);
         let aim = |tween: &mut Tween, on: bool, delay: u64| {
             let (to, delay, duration) = match (on, reduced) {
                 (on, true) => (on, 0, 150),
@@ -696,7 +916,22 @@ impl IslandView {
             presentation == Presentation::TimerCard,
             60,
         );
-        aim(&mut self.bubble_alpha, self.model.minimal(), 60);
+        aim(&mut self.bubble_alpha, self.model.beside().is_some(), 60);
+        aim(
+            &mut self.download_alpha,
+            presentation == Presentation::Download,
+            60,
+        );
+        aim(
+            &mut self.shelf_alpha,
+            presentation == Presentation::Shelf,
+            60,
+        );
+        aim(
+            &mut self.shelf_card_alpha,
+            presentation == Presentation::ShelfCard,
+            60,
+        );
         aim(
             &mut self.titles_alpha,
             presentation == Presentation::Titles && media_visible,
@@ -725,6 +960,26 @@ impl IslandView {
             self.dot = Color::from_rgba8(0xff, 0x9f, 0x0a, 255);
         }
         aim(&mut self.dot_alpha, camera || microphone, 0);
+        // A muted microphone stays in view. Otherwise it shows under the pointer,
+        // to say what a click there does.
+        let muted = self.model.microphone == Some(true);
+        aim(
+            &mut self.badge,
+            self.model.can_mute() && (muted || on_mic),
+            0,
+        );
+    }
+
+    fn hover(&self) -> Option<Control> {
+        self.pointer.and_then(|(x, y)| self.control_at(x, y))
+    }
+
+    fn card_size(&self, card: Presentation) -> (f32, f32) {
+        match card {
+            Presentation::TimerCard | Presentation::MeetingCard => self.stage.short_card(),
+            Presentation::ShelfCard => self.stage.shelf_card(),
+            _ => self.stage.expanded(),
+        }
     }
 
     fn pulse(&self, now: Instant) -> f32 {
@@ -737,28 +992,32 @@ impl IslandView {
 
     /// Where the alert on screen settles.
     fn alert_size(&mut self) -> (f32, f32) {
-        match (self.alert, &self.model.output) {
-            // Measured only while it is on screen, and not for every later frame.
-            (Some(Alert::Output(_)), Some(output))
-                if self.alert_alpha.value(self.stepped) > 0.0
-                    || matches!(self.model.presentation(), Presentation::Alert(_)) =>
-            {
-                let style = scene::alert_style(Color::WHITE);
-                let width = self.painter.measure(&output.name, &style);
-                self.stage.wide_alert(width + 134.0)
-            }
-            (Some(Alert::Meeting), _)
-                if self.alert_alpha.value(self.stepped) > 0.0
-                    || matches!(self.model.presentation(), Presentation::Alert(_)) =>
-            {
-                let title = self.meeting.as_ref().map_or("", |m| &m.title);
-                let width = self
-                    .painter
-                    .measure(title, &scene::alert_style(Color::WHITE));
-                self.stage.wide_alert(width + 104.0)
-            }
-            _ => self.stage.alert(),
+        let (mut width, height) = self.stage.alert();
+        // Measured only while it is on screen, and not for every later frame.
+        let shown = self.alert_alpha.value(self.stepped) > 0.0
+            || matches!(self.model.presentation(), Presentation::Alert(_));
+        if !shown {
+            return (width, height);
         }
+        let (name, ending) = match (self.alert, &self.model.output, &self.meeting) {
+            // Room for "Connected", or for a battery.
+            (Some(Alert::Output(_)), Some(output), _) => (output.name.as_str(), "Connected"),
+            (Some(Alert::Meeting), _, Some(meeting)) => (meeting.title.as_str(), "in 10 min"),
+            (Some(Alert::Download), ..) => {
+                (self.loading.name.as_str(), self.loading.amount.as_str())
+            }
+            (Some(Alert::Downloaded), ..) => (self.arrived.name.as_str(), self.arrived.verb()),
+            _ => ("", ""),
+        };
+        if !name.is_empty() {
+            let bold = scene::alert_style(Color::WHITE);
+            let text = self.painter.measure(name, &bold) + self.painter.measure(ending, &bold);
+            width = self.stage.wide_alert(text + scene::NAMED).0;
+        }
+        if self.badge.to > 0.0 && self.stage.notch.is_none() {
+            width += 10.0;
+        }
+        (width, height)
     }
 
     fn is_hover_change(&self, width: f32, height: f32) -> bool {
@@ -807,18 +1066,30 @@ impl IslandView {
     }
 
     fn click(&mut self, control: Option<Control>, now: Instant) -> Option<Action> {
-        match control {
-            Some(Control::Pill)
-                if self.model.presentation() == Presentation::Alert(Alert::Update) =>
-            {
-                return self.model.open_release().map(Action::Open);
+        match control? {
+            Control::Pill => match self.model.presentation() {
+                Presentation::Alert(Alert::Update) => {
+                    return self.model.open_release().map(Action::Open);
+                }
+                Presentation::Alert(Alert::Downloaded) => {
+                    return self.model.open_downloaded().map(Action::file);
+                }
+                // The pill answers even when there has never been a session.
+                _ => self.open(now),
+            },
+            Control::Join => return self.model.join_meeting().map(Action::Open),
+            Control::Bubble => self.model.click_beside(now),
+            Control::Pause => self.model.toggle_timer(now),
+            Control::Cancel => self.model.cancel_timer(),
+            Control::Microphone => return self.toggle_microphone(),
+            Control::Tile(index) => {
+                return match self.model.shelf.get(index)?.files.as_slice() {
+                    [one] => Some(Action::file(one.clone())),
+                    // Opening them all at once is rarely what is wanted.
+                    several => several.first().cloned().map(Action::Reveal),
+                };
             }
-            Some(Control::Join) => return self.model.join_meeting().map(Action::Open),
-            // The pill answers even when there has never been a session.
-            Some(Control::Pill) => self.open(now),
-            Some(Control::Bubble) => self.model.open_timer(),
-            Some(Control::Pause) => self.model.toggle_timer(now),
-            Some(Control::Cancel) => self.model.cancel_timer(),
+            Control::Remove(index) => self.model.forget(index),
             _ => {}
         }
         let media = self.model.media.as_ref()?;
@@ -848,18 +1119,45 @@ impl IslandView {
                 return None;
             }
             // The gap is split between the two shapes.
-            let beside = self.model.minimal() && x >= self.bubble().x - scene::BUBBLE_GAP / 2.0;
-            return Some(if beside {
-                Control::Bubble
+            let beside = self.model.beside().is_some();
+            if beside && x >= self.bubble().x - scene::BUBBLE_GAP / 2.0 {
+                return Some(Control::Bubble);
+            }
+            let pill = self.stage.shape((self.width.target, self.height.target));
+            // There is nothing else to click on an idle pill.
+            let end = x >= pill.x + pill.width - scene::MIC_ZONE;
+            let on_mic = end || presentation == Presentation::Idle;
+            return Some(if on_mic && self.model.can_mute() {
+                Control::Microphone
             } else {
                 Control::Pill
             });
         }
         let card = self.stage.card();
         let (x, y) = (x - card.0, y - card.1);
+        let mic = scene::mic_on_card(presentation == Presentation::Expanded);
+        if self.model.can_mute() && (x - mic.0).hypot(y - mic.1) <= 14.0 {
+            return Some(Control::Microphone);
+        }
+        if presentation == Presentation::ShelfCard {
+            let count = self.model.shelf.len();
+            let near = |index: &usize| {
+                let at = scene::remove_place(*index);
+                (x - at.0).hypot(y - at.1) <= scene::REMOVE_RADIUS + 1.0
+            };
+            if let Some(index) = (0..count).find(near) {
+                return Some(Control::Remove(index));
+            }
+            let on = |index: &usize| {
+                let cell = scene::tile_place(*index);
+                // Down to the name, which belongs to it.
+                Rect::new(cell.x - 4.0, cell.y - 4.0, cell.width + 8.0, 72.0).contains(x, y)
+            };
+            return (0..count).find(on).map(Control::Tile);
+        }
         if presentation == Presentation::MeetingCard {
             let (dx, dy) = ((x - scene::JOIN.0).abs(), (y - scene::JOIN.1).abs());
-            let on = self.can_join() && dx <= scene::JOIN_SIZE.0 / 2.0 + 3.0 && dy <= 22.0;
+            let on = self.can_join() && dx <= scene::JOIN_SIZE.0 / 2.0 + 3.0 && dy <= 21.0;
             return on.then_some(Control::Join);
         }
         if presentation == Presentation::TimerCard {
@@ -1149,7 +1447,7 @@ mod tests {
         assert_eq!(view.model.presentation(), Presentation::TimerCard);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 40.0 }, now);
         let now = run(&mut view, now, 2000);
-        assert_eq!(view.height.value, 84.0);
+        assert_eq!(view.height.value, 72.0);
         view.pointer(PointerEvent::Left, now);
         let now = run(&mut view, now, 2000);
         click(&mut view, 210.0, 20.0, now);
@@ -1314,7 +1612,7 @@ mod tests {
         click(&mut view, 210.0, 20.0, now);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 40.0 }, now);
         let now = run(&mut view, now, 1000);
-        assert_eq!(view.height.value, 84.0);
+        assert_eq!(view.height.value, 72.0);
         let card = Stage::default().card();
         let (x, y) = (card.0 + scene::JOIN.0, card.1 + scene::JOIN.1);
         assert_eq!(click(&mut view, card.0 + 60.0, y, now), None);
@@ -1564,5 +1862,268 @@ mod tests {
         now = run(&mut view, now, 10_000);
         assert!(!shown(&view));
         assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    fn drop_file(view: &mut IslandView, files: &[&str], now: Instant) {
+        let files = files.iter().map(Into::into).collect();
+        let (x, y) = (210.0, 20.0);
+        view.files(FileDrag::Over { x, y }, now);
+        view.files(FileDrag::Dropped { x, y, files }, now);
+    }
+
+    /// The middle of a place on the shelf.
+    fn tile(index: usize) -> (f32, f32) {
+        let card = Stage::default().card();
+        let (x, y) = scene::tile_place(index).center();
+        (card.0 + x, card.1 + y)
+    }
+
+    #[test]
+    fn files_wait_on_the_shelf_until_another_app_takes_them() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.files(FileDrag::Over { x: 210.0, y: 20.0 }, now);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        drop_file(&mut view, &["/a/Report.pdf"], now);
+        drop_file(&mut view, &["/a/1.png", "/a/2.png"], now);
+        // Dropped again, it only moves.
+        drop_file(&mut view, &["/a/Report.pdf"], now);
+        assert_eq!(view.model.shelf.len(), 2);
+        let now = run(&mut view, now, 4000);
+        assert_eq!(view.model.presentation(), Presentation::Shelf);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+
+        click(&mut view, 210.0, 20.0, now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(view.height.value, 92.0);
+        let (x, y) = tile(0);
+        assert_eq!(
+            click(&mut view, x, y, now),
+            Some(Action::Reveal("/a/1.png".into()))
+        );
+        let (x, y) = tile(1);
+        assert_eq!(
+            click(&mut view, x, y, now),
+            Some(Action::OpenFile("/a/Report.pdf".into()))
+        );
+
+        // A press only becomes a drag once it travels.
+        view.pointer(PointerEvent::Down { x, y }, now);
+        view.pointer(PointerEvent::Moved { x: x + 2.0, y }, now);
+        assert_eq!(view.take_drag(now), None);
+        view.pointer(PointerEvent::Moved { x: x + 9.0, y }, now);
+        assert_eq!(view.take_drag(now), Some(vec!["/a/Report.pdf".into()]));
+        assert_eq!(view.take_drag(now), None);
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        view.files(FileDrag::Ended { taken: false }, now);
+        assert_eq!(view.model.shelf.len(), 2);
+
+        view.pointer(PointerEvent::Down { x, y }, now);
+        view.pointer(PointerEvent::Moved { x: x + 9.0, y }, now);
+        assert!(view.take_drag(now).is_some());
+        view.files(FileDrag::Ended { taken: true }, now);
+        assert_eq!(view.model.shelf.len(), 1);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.model.presentation(), Presentation::Shelf);
+        view.clear_shelf(now);
+        assert!(!view.has_files());
+        run(&mut view, now, 2000);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn a_stack_can_be_taken_off_and_a_full_shelf_says_so() {
+        let now = Instant::now();
+        let mut view = view(now);
+        for name in ["/1", "/2", "/3", "/4", "/5"] {
+            drop_file(&mut view, &[name], now);
+        }
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        drop_file(&mut view, &["/6"], now);
+        assert_eq!(
+            view.model.presentation(),
+            Presentation::Alert(Alert::ShelfFull)
+        );
+        let now = run(&mut view, now, 4000);
+        click(&mut view, 210.0, 20.0, now);
+        let card = Stage::default().card();
+        let (x, y) = scene::remove_place(4);
+        assert_eq!(click(&mut view, card.0 + x, card.1 + y, now), None);
+        assert_eq!(view.model.shelf.len(), 4);
+        // The menu opens it without a pointer nearby, and it closes again.
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2000);
+        view.open_shelf(now);
+        let now = run(&mut view, now, 5000);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        run(&mut view, now, 16_000);
+        assert_eq!(view.model.presentation(), Presentation::Shelf);
+    }
+
+    fn download(received: u64, total: Option<u64>) -> Download {
+        Download {
+            id: "a".into(),
+            name: "setup.exe".into(),
+            received,
+            total,
+        }
+    }
+
+    #[test]
+    fn a_download_counts_up_and_offers_the_file() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_downloads(vec![download(45, Some(100))], now);
+        assert_eq!(view.model.presentation(), Presentation::Download);
+        assert_eq!(view.loading.amount, "45%");
+        let known = download(45, Some(100));
+        view.set_downloads(vec![known, download(5_000_000, None)], now);
+        assert_eq!(view.loading.fraction, None);
+        assert_eq!(view.loading.amount, "5.0 MB");
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        click(&mut view, 210.0, 20.0, now);
+        assert_eq!(
+            view.model.presentation(),
+            Presentation::Alert(Alert::Download)
+        );
+        view.set_downloads(Vec::new(), now);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+
+        let file = |name: &str| Downloaded {
+            name: name.into(),
+            path: format!("/d/{name}").into(),
+        };
+        // A program is shown in its folder, never started.
+        view.set_downloaded(file("setup.exe"), now);
+        assert_eq!(view.arrived.verb(), "Show");
+        assert_eq!(
+            click(&mut view, 210.0, 20.0, now),
+            Some(Action::Reveal("/d/setup.exe".into()))
+        );
+        view.set_downloaded(file("paper.pdf"), now);
+        assert_eq!(view.arrived.verb(), "Open");
+        assert_eq!(
+            click(&mut view, 210.0, 20.0, now),
+            Some(Action::OpenFile("/d/paper.pdf".into()))
+        );
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn the_microphone_is_muted_at_the_pills_end_while_it_is_in_use() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_media(Some(track("a")), now);
+        view.set_microphone(Some(false), now);
+        // Its first reading is not news.
+        assert_eq!(view.model.presentation(), Presentation::Compact);
+        let now = run(&mut view, now, 1000);
+        let (x, y) = (262.0, 20.0);
+        view.pointer(PointerEvent::Moved { x, y }, now);
+        assert_eq!(view.hover(), Some(Control::Pill));
+        let privacy = |microphone| Privacy {
+            microphone,
+            camera: false,
+        };
+        view.set_privacy(privacy(true), now);
+        assert_eq!(click(&mut view, x, y, now), Some(Action::Mute(true)));
+        assert_eq!(view.badge.to, 1.0);
+        // Nothing changes until the system says so.
+        assert_eq!(view.model.presentation(), Presentation::Compact);
+        view.set_microphone(Some(true), now);
+        assert_eq!(
+            view.model.presentation(),
+            Presentation::Alert(Alert::Microphone)
+        );
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 3000);
+        assert_eq!(view.badge.to, 1.0);
+        assert_eq!(click(&mut view, x, y, now), Some(Action::Mute(false)));
+        // Everywhere else the pill opens the music, with the microphone on its card.
+        click(&mut view, 180.0, y, now);
+        let card = Stage::default().card();
+        let mic = scene::mic_on_card(true);
+        assert_eq!(
+            click(&mut view, card.0 + mic.0, card.1 + mic.1, now),
+            Some(Action::Mute(false))
+        );
+        view.set_privacy(privacy(false), now);
+        assert_eq!(view.badge.to, 0.0);
+    }
+
+    #[test]
+    fn a_microphone_that_cannot_be_muted_leaves_the_pill_alone() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let privacy = Privacy {
+            microphone: true,
+            camera: false,
+        };
+        view.set_privacy(privacy, now);
+        view.set_microphone(None, now);
+        assert_eq!(view.toggle_microphone(), None);
+        assert_eq!(click(&mut view, 230.0, 20.0, now), None);
+        assert_eq!(view.model.presentation(), Presentation::NotPlaying);
+    }
+
+    #[test]
+    fn focus_goes_on_by_itself_until_the_last_round() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let second = Duration::from_secs(1);
+        view.start_focus(second * 60, second * 30, 2, now);
+        assert!(view.has_focus());
+        let alert =
+            |view: &IslandView, alert| view.model.presentation() == Presentation::Alert(alert);
+        let now = now + second * 61;
+        view.step(now);
+        assert!(alert(&view, Alert::Break));
+        let now = now + second * 31;
+        view.step(now);
+        assert!(alert(&view, Alert::Focus));
+        view.skip_phase(now);
+        assert!(!view.has_timer() && !view.has_focus());
+
+        view.start_focus(second * 60, second * 30, 2, now);
+        view.skip_phase(now);
+        view.sync(now);
+        assert_eq!(view.countdown.phase, model::Phase::Break(1));
+        view.skip_phase(now);
+        assert_eq!(view.countdown.phase, model::Phase::Focus(2));
+        view.set_covered(true, now);
+        let now = now + second * 61;
+        view.step(now);
+        view.sync(now);
+        assert!(!view.hidden, "someone asked to be told");
+        assert_eq!(
+            view.model.presentation(),
+            Presentation::Alert(Alert::FocusDone)
+        );
+        assert!(!view.has_timer());
+    }
+
+    #[test]
+    fn the_second_activity_gets_the_circle() {
+        let now = Instant::now();
+        let mut view = view(now);
+        drop_file(&mut view, &["/a"], now);
+        view.set_downloads(vec![download(1, None)], now);
+        let now = run(&mut view, now, 3000);
+        assert_eq!(view.model.presentation(), Presentation::Download);
+        assert_eq!(view.model.beside(), Some(Activity::Shelf));
+        view.start_timer(minutes(5), now);
+        assert_eq!(view.model.presentation(), Presentation::Timer);
+        assert_eq!(view.model.beside(), Some(Activity::Download));
+        view.set_media(Some(track("a")), now);
+        assert_eq!(view.model.beside(), Some(Activity::Timer));
+        view.cancel_timer(now);
+        view.set_downloads(Vec::new(), now);
+        let now = run(&mut view, now, 2000);
+        let (x, y) = view.bubble().center();
+        click(&mut view, x, y, now);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
     }
 }

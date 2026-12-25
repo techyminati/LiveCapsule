@@ -4,10 +4,12 @@
 
 //! What the island should be showing, with every timer. No drawing here.
 
+use crate::files::Tile;
 use capsule_core::{
-    now_ms, AudioOutput, MediaCommand, Meeting, NowPlaying, OutputKind, PowerState, Privacy,
-    Release, Volume, MEETING_LATE_MS,
+    now_ms, AudioOutput, Download, Downloaded, MediaCommand, Meeting, NowPlaying, OutputKind,
+    PowerState, Privacy, Release, Volume, MEETING_LATE_MS,
 };
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub const ALERT: Duration = Duration::from_millis(2600);
@@ -28,6 +30,13 @@ pub const PAUSED: Duration = Duration::from_secs(10);
 pub const TITLES: Duration = Duration::from_secs(3);
 pub const MEETING: Duration = Duration::from_secs(6);
 pub const UPDATE: Duration = Duration::from_secs(6);
+pub const DOWNLOADED: Duration = Duration::from_secs(5);
+/// How long the shelf stays open after a drop, unless someone points at it.
+pub const DROPPED: Duration = Duration::from_millis(1600);
+/// How long a shelf opened from the menu waits for someone to use it.
+pub const SHELF_WAIT: Duration = Duration::from_secs(20);
+/// Drops that the shelf has room for. Files dropped together stay together.
+pub const SHELF_ROOM: usize = 5;
 /// How long before its start a meeting appears.
 pub const MEETING_SOON_MS: u64 = 10 * 60_000;
 const MINUTE_MS: u64 = 60_000;
@@ -46,17 +55,37 @@ pub enum Alert {
     /// Read from [`Model::meeting`], so that the minutes count down.
     Meeting,
     Update,
+    /// Read from [`Model::microphone`].
+    Microphone,
+    /// What is being downloaded, for someone who asked.
+    Download,
+    /// Read from [`Model::downloaded`].
+    Downloaded,
+    ShelfFull,
     TimerDone,
+    /// A round of focus is over, and a break has begun.
+    Break,
+    /// The break is over, and the next round has begun.
+    Focus,
+    FocusDone,
 }
 
 impl Alert {
     /// An alert gives way only to one that ranks at least as high.
     fn rank(self) -> u8 {
         match self {
-            Alert::TimerDone => 2,
+            _ if self.is_timer() => 2,
             Alert::LowBattery(_) | Alert::Meeting => 1,
             _ => 0,
         }
+    }
+
+    /// A countdown came to its end, which someone asked to be told.
+    pub fn is_timer(self) -> bool {
+        matches!(
+            self,
+            Self::TimerDone | Self::Break | Self::Focus | Self::FocusDone
+        )
     }
 }
 
@@ -73,6 +102,9 @@ pub enum Presentation {
     TimerCard,
     Meeting,
     MeetingCard,
+    Download,
+    Shelf,
+    ShelfCard,
 }
 
 impl Presentation {
@@ -81,8 +113,34 @@ impl Presentation {
     }
 
     pub fn is_card(self) -> bool {
-        matches!(self, Self::Expanded | Self::TimerCard | Self::MeetingCard)
+        matches!(
+            self,
+            Self::Expanded | Self::TimerCard | Self::MeetingCard | Self::ShelfCard
+        )
     }
+
+    /// A pill for something that goes on, with room beside it for another.
+    pub fn is_activity(self) -> bool {
+        matches!(
+            self,
+            Self::Compact
+                | Self::Titles
+                | Self::Timer
+                | Self::Meeting
+                | Self::Download
+                | Self::Shelf
+        )
+    }
+}
+
+/// What can go on for a while, the most important first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Music,
+    Timer,
+    Meeting,
+    Download,
+    Shelf,
 }
 
 /// The card that is open.
@@ -91,6 +149,32 @@ enum Card {
     Music,
     Timer,
     Meeting,
+    Shelf,
+}
+
+/// What a countdown is for. Rounds count from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase {
+    #[default]
+    Timer,
+    Focus(u8),
+    /// The break after this round.
+    Break(u8),
+}
+
+/// Rounds of work with a break after each but the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusPlan {
+    pub work: Duration,
+    pub rest: Duration,
+    pub rounds: u8,
+}
+
+/// Files that were dropped together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    pub files: Vec<PathBuf>,
+    pub tile: Tile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,9 +187,19 @@ enum Countdown {
 pub struct Timer {
     length: Duration,
     state: Countdown,
+    pub phase: Phase,
 }
 
 impl Timer {
+    fn new(length: Duration, phase: Phase, now: Instant) -> Self {
+        let length = length.min(LONGEST);
+        Self {
+            length,
+            state: Countdown::Until(now + length),
+            phase,
+        }
+    }
+
     pub fn remaining(&self, now: Instant) -> Duration {
         match self.state {
             Countdown::Until(end) => end.saturating_duration_since(now),
@@ -157,6 +251,7 @@ pub struct Model {
     gap_until: Option<Instant>,
     card: Option<Card>,
     pub timer: Option<Timer>,
+    pub focus: Option<FocusPlan>,
     alert: Option<(Alert, Instant)>,
     not_playing_until: Option<Instant>,
     leave_at: Option<Instant>,
@@ -180,6 +275,16 @@ pub struct Model {
     /// The meeting is near enough to show.
     due: bool,
     pub release: Option<Release>,
+    /// Whether the microphone is muted, if it can be.
+    pub microphone: Option<bool>,
+    pub downloads: Vec<Download>,
+    /// The last one that finished.
+    pub downloaded: Option<Downloaded>,
+    pub shelf: Vec<Stack>,
+    /// Someone holds files over the island.
+    pub dropping: bool,
+    /// The stack that is being dragged away.
+    pub dragging: Option<usize>,
     /// What the wall clock read at some moment. Meetings follow it, because
     /// `Instant` can stand still while the laptop sleeps.
     clock: Option<(Instant, u64)>,
@@ -201,7 +306,7 @@ impl Model {
     /// When music that is paused, with nothing else going on, stops counting.
     pub fn quiet_at(&self) -> Option<Instant> {
         let alone = self.presentation() == Presentation::Compact
-            && !self.minimal()
+            && self.beside().is_none()
             && self.privacy == Privacy::default();
         self.paused_since.filter(|_| alone).map(|t| t + PAUSED)
     }
@@ -221,30 +326,47 @@ impl Model {
             Presentation::TimerCard
         } else if self.card == Some(Card::Meeting) {
             Presentation::MeetingCard
+        } else if self.card == Some(Card::Shelf) {
+            Presentation::ShelfCard
         } else if let Some((alert, _)) = self.alert {
             Presentation::Alert(alert)
-        } else if self.live && self.show_titles && self.titles_until.is_some() {
-            Presentation::Titles
-        } else if self.live {
-            Presentation::Compact
-        } else if self.timer.is_some() {
-            Presentation::Timer
-        } else if self.due {
-            Presentation::Meeting
-        } else if self.not_playing_until.is_some() {
-            Presentation::NotPlaying
         } else {
-            Presentation::Idle
+            match self.going_on().next() {
+                Some(Activity::Music) if self.show_titles && self.titles_until.is_some() => {
+                    Presentation::Titles
+                }
+                Some(Activity::Music) => Presentation::Compact,
+                Some(Activity::Timer) => Presentation::Timer,
+                Some(Activity::Meeting) => Presentation::Meeting,
+                Some(Activity::Download) => Presentation::Download,
+                Some(Activity::Shelf) => Presentation::Shelf,
+                None if self.not_playing_until.is_some() => Presentation::NotPlaying,
+                None => Presentation::Idle,
+            }
         }
     }
 
-    /// True when the timer sits in its own circle beside the music.
-    pub fn minimal(&self) -> bool {
-        self.timer.is_some()
-            && matches!(
-                self.presentation(),
-                Presentation::Compact | Presentation::Titles
-            )
+    /// Everything that goes on, the most important first.
+    fn going_on(&self) -> impl Iterator<Item = Activity> {
+        [
+            (self.live, Activity::Music),
+            (self.timer.is_some(), Activity::Timer),
+            (self.due, Activity::Meeting),
+            (!self.downloads.is_empty(), Activity::Download),
+            (!self.shelf.is_empty(), Activity::Shelf),
+        ]
+        .into_iter()
+        .filter_map(|(on, activity)| on.then_some(activity))
+    }
+
+    /// What sits in a circle of its own beside the pill. A meeting does not: it
+    /// has its alerts, and means little without its minutes.
+    pub fn beside(&self) -> Option<Activity> {
+        let second = self
+            .going_on()
+            .skip(1)
+            .find(|activity| *activity != Activity::Meeting);
+        second.filter(|_| self.presentation().is_activity())
     }
 
     pub fn playing(&self) -> bool {
@@ -264,11 +386,11 @@ impl Model {
             .timer
             .is_some_and(|t| !t.paused() && t.remaining(now).is_zero())
         {
-            self.timer = None;
-            if self.card == Some(Card::Timer) {
-                self.close();
+            let alert = self.advance(now);
+            // An open card already shows what comes next.
+            if self.card != Some(Card::Timer) {
+                self.raise(alert, now, TIMER_DONE);
             }
-            self.raise(Alert::TimerDone, now, TIMER_DONE);
         }
         if self.alert.is_some_and(|(_, t)| now >= t) {
             self.alert = None;
@@ -313,21 +435,58 @@ impl Model {
     }
 
     pub fn start_timer(&mut self, length: Duration, now: Instant) {
-        let length = length.min(LONGEST);
-        self.timer = Some(Timer {
-            length,
-            state: Countdown::Until(now + length),
-        });
+        self.count_down(Timer::new(length, Phase::Timer, now), None);
+    }
+
+    pub fn start_focus(&mut self, plan: FocusPlan, now: Instant) {
+        self.count_down(Timer::new(plan.work, Phase::Focus(1), now), Some(plan));
+    }
+
+    fn count_down(&mut self, timer: Timer, focus: Option<FocusPlan>) {
+        self.timer = Some(timer);
+        self.focus = focus;
         self.not_playing_until = None;
-        self.dismiss(|a| a == Alert::TimerDone);
+        self.dismiss(Alert::is_timer);
     }
 
     pub fn cancel_timer(&mut self) {
         self.timer = None;
+        self.focus = None;
         if self.card == Some(Card::Timer) {
             self.close();
         }
-        self.dismiss(|a| a == Alert::TimerDone);
+        self.dismiss(Alert::is_timer);
+    }
+
+    /// Goes on to the next round or break at once.
+    pub fn skip_phase(&mut self, now: Instant) {
+        if self.focus.is_some() {
+            self.advance(now);
+        }
+    }
+
+    /// Ends the countdown and starts the one that follows, if any. Returns what
+    /// there is to say about it.
+    fn advance(&mut self, now: Instant) -> Alert {
+        let phase = self.timer.take().map(|t| t.phase);
+        let next = self.focus.and_then(|plan| match phase? {
+            Phase::Focus(round) if round < plan.rounds => {
+                Some((plan.rest, Phase::Break(round), Alert::Break))
+            }
+            Phase::Break(round) => Some((plan.work, Phase::Focus(round + 1), Alert::Focus)),
+            _ => None,
+        });
+        if let Some((length, phase, alert)) = next {
+            self.timer = Some(Timer::new(length, phase, now));
+            return alert;
+        }
+        if self.card == Some(Card::Timer) {
+            self.close();
+        }
+        match self.focus.take() {
+            Some(_) => Alert::FocusDone,
+            None => Alert::TimerDone,
+        }
     }
 
     /// Pauses a running timer and resumes a paused one.
@@ -467,11 +626,131 @@ impl Model {
         self.release.as_ref().map(|r| r.url.clone())
     }
 
-    /// A click on the circle beside the pill.
     pub fn open_timer(&mut self) {
         if self.timer.is_some() {
             self.card = Some(Card::Timer);
             self.alert = None;
+        }
+    }
+
+    pub fn set_microphone(&mut self, muted: Option<bool>, now: Instant) {
+        let previous = std::mem::replace(&mut self.microphone, muted);
+        if muted.is_some() && previous.is_some_and(|p| Some(p) != muted) {
+            self.raise(Alert::Microphone, now, VOLUME);
+        }
+    }
+
+    /// Whether a click on the microphone's dot can do something.
+    pub fn can_mute(&self) -> bool {
+        self.privacy.microphone && self.microphone.is_some()
+    }
+
+    pub fn set_downloads(&mut self, downloads: Vec<Download>) {
+        self.downloads = downloads;
+        if self.downloads.is_empty() {
+            self.dismiss(|a| a == Alert::Download);
+        }
+    }
+
+    pub fn set_downloaded(&mut self, file: Downloaded, now: Instant) {
+        self.downloaded = Some(file);
+        self.raise(Alert::Downloaded, now, DOWNLOADED);
+    }
+
+    /// How far these are together, 0 to 1, if every one can tell.
+    pub fn loaded(downloads: &[Download]) -> Option<f32> {
+        let shares: Option<Vec<f32>> = downloads
+            .iter()
+            .map(|d| {
+                let total = d.total.filter(|t| *t > 0)?;
+                Some((d.received as f64 / total as f64).min(1.0) as f32)
+            })
+            .collect();
+        shares
+            .filter(|s| !s.is_empty())
+            .map(|s| s.iter().sum::<f32>() / s.len() as f32)
+    }
+
+    /// Puts the notice away and returns the file it was about.
+    pub fn open_downloaded(&mut self) -> Option<PathBuf> {
+        self.dismiss(|a| a == Alert::Downloaded);
+        self.downloaded.take().map(|d| d.path)
+    }
+
+    pub fn drag_over(&mut self) {
+        self.dropping = true;
+        self.open_shelf();
+    }
+
+    pub fn drag_left(&mut self, now: Instant) {
+        if std::mem::take(&mut self.dropping) {
+            self.leave_at = Some(now + LEAVE);
+        }
+    }
+
+    pub fn dropped(&mut self, files: Vec<PathBuf>, now: Instant) {
+        self.dropping = false;
+        // The same files again only move to the end.
+        self.shelf.retain(|stack| stack.files != files);
+        if self.shelf.len() >= SHELF_ROOM {
+            self.close();
+            self.raise(Alert::ShelfFull, now, ALERT);
+            return;
+        }
+        if !files.is_empty() {
+            let tile = Tile::new(&files);
+            self.shelf.push(Stack { files, tile });
+        }
+        self.open_shelf();
+        self.leave_at = Some(now + DROPPED);
+    }
+
+    pub fn open_shelf(&mut self) {
+        self.card = Some(Card::Shelf);
+        self.alert = None;
+        self.leave_at = None;
+    }
+
+    /// Opens the shelf for someone whose pointer is still elsewhere.
+    pub fn offer_shelf(&mut self, now: Instant) {
+        self.open_shelf();
+        self.leave_at = Some(now + SHELF_WAIT);
+    }
+
+    /// Takes a stack off the shelf. The files themselves stay where they are.
+    pub fn forget(&mut self, index: usize) {
+        if index < self.shelf.len() {
+            self.shelf.remove(index);
+        }
+        if self.shelf.is_empty() && self.card == Some(Card::Shelf) {
+            self.close();
+        }
+    }
+
+    pub fn clear_shelf(&mut self) {
+        self.shelf.clear();
+        self.dragging = None;
+        if self.card == Some(Card::Shelf) {
+            self.close();
+        }
+    }
+
+    pub fn begin_drag(&mut self, index: usize) -> Option<Vec<PathBuf>> {
+        let files = self.shelf.get(index)?.files.clone();
+        self.dragging = Some(index);
+        self.leave_at = None;
+        Some(files)
+    }
+
+    pub fn drag_ended(&mut self, taken: bool, now: Instant) {
+        let Some(index) = self.dragging.take() else {
+            return;
+        };
+        if self.card == Some(Card::Shelf) {
+            self.leave_at = Some(now + LEAVE);
+        }
+        if taken {
+            self.forget(index);
         }
     }
 
@@ -607,19 +886,39 @@ impl Model {
 
     /// A click on the pill itself.
     pub fn click_pill(&mut self, now: Instant) {
-        if matches!(self.alert, Some((Alert::TimerDone, _))) {
+        if self.alert.is_some_and(|(a, _)| a.is_timer()) {
             self.alert = None;
-        } else if self.due && matches!(self.alert, Some((Alert::Meeting, _))) {
+            return;
+        }
+        if self.due && matches!(self.alert, Some((Alert::Meeting, _))) {
             self.open_meeting();
-        } else if self.live {
-            self.card = Some(Card::Music);
-            self.alert = None;
-        } else if self.timer.is_some() {
-            self.open_timer();
-        } else if self.due {
-            self.open_meeting();
-        } else if self.alert.is_none() {
-            self.not_playing_until = Some(now + NOT_PLAYING);
+            return;
+        }
+        let first = self.going_on().next();
+        match first {
+            Some(activity) => self.open(activity, now),
+            None if self.alert.is_none() => self.not_playing_until = Some(now + NOT_PLAYING),
+            None => {}
+        }
+    }
+
+    /// A click on the circle beside the pill.
+    pub fn click_beside(&mut self, now: Instant) {
+        if let Some(activity) = self.beside() {
+            self.open(activity, now);
+        }
+    }
+
+    fn open(&mut self, activity: Activity, now: Instant) {
+        match activity {
+            Activity::Music => {
+                self.card = Some(Card::Music);
+                self.alert = None;
+            }
+            Activity::Timer => self.open_timer(),
+            Activity::Meeting => self.open_meeting(),
+            Activity::Download => self.raise(Alert::Download, now, ALERT),
+            Activity::Shelf => self.open_shelf(),
         }
     }
 
@@ -629,7 +928,7 @@ impl Model {
     }
 
     pub fn pointer_inside(&mut self, inside: bool, now: Instant) {
-        if inside || self.card.is_none() {
+        if inside || self.card.is_none() || self.dragging.is_some() || self.dropping {
             self.leave_at = None;
         } else if self.leave_at.is_none() {
             self.leave_at = Some(now + LEAVE);
@@ -886,10 +1185,10 @@ pub(crate) mod tests {
         model.set_media(Some(track("a")), now);
         model.start_timer(ms(60_000), now);
         assert_eq!(model.presentation(), Presentation::Compact);
-        assert!(model.minimal());
+        assert_eq!(model.beside(), Some(Activity::Timer));
         model.click_pill(now);
         assert_eq!(model.presentation(), Presentation::Expanded);
-        assert!(!model.minimal());
+        assert_eq!(model.beside(), None);
         model.pointer_inside(false, now);
         model.tick(now + LEAVE);
         model.open_timer();

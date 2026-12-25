@@ -4,7 +4,8 @@
 
 //! Layout and drawing. Takes a finished description of one frame.
 
-use crate::model::Alert;
+use crate::files::Tile;
+use crate::model::{Activity, Alert, Phase, SHELF_ROOM};
 use capsule_core::{Canvas, Meeting, Notch, NowPlaying, OutputKind, Rect, Volume, WINDOW_WIDTH};
 use capsule_draw::{
     artwork::Artwork,
@@ -28,15 +29,24 @@ pub const PROGRESS_RIGHT: f32 = EXPANDED.0 - 58.0;
 pub const PROGRESS_Y: f32 = 92.0;
 pub const TITLE_LEFT: f32 = 82.0;
 pub const TITLE_RIGHT: f32 = 258.0;
-/// The cards of the timer and the meeting.
-const SHORT_HEIGHT: f32 = 84.0;
-/// The timer card's round buttons.
-pub const PAUSE: (f32, f32) = (39.0, 42.0);
-pub const CANCEL: (f32, f32) = (93.0, 42.0);
+/// The cards of the timer and the meeting. Apple's shortest is 84 pt tall on an
+/// island that is 371 pt wide; this is the same shape at this island's width.
+const SHORT_HEIGHT: f32 = 72.0;
+/// The timer card's round buttons, concentric with the card's round end.
+pub const PAUSE: (f32, f32) = (36.0, 36.0);
+pub const CANCEL: (f32, f32) = (90.0, 36.0);
 pub const BUTTON_RADIUS: f32 = 22.0;
-/// The meeting card's button.
-pub const JOIN: (f32, f32) = (257.0, 42.0);
-pub const JOIN_SIZE: (f32, f32) = (64.0, 34.0);
+/// The meeting card's button, concentric with the other end.
+pub const JOIN: (f32, f32) = (258.0, 36.0);
+pub const JOIN_SIZE: (f32, f32) = (66.0, 36.0);
+const SHELF_HEIGHT: f32 = 92.0;
+/// A place on the shelf, and the way to the next.
+const TILE: f32 = 47.0;
+const TILE_STEP: f32 = 57.0;
+/// The button that takes a stack off the shelf.
+pub const REMOVE_RADIUS: f32 = 10.0;
+/// The part of a pill's right end that mutes the microphone.
+pub const MIC_ZONE: f32 = 28.0;
 /// What the artwork and the waveform take from a pill with titles.
 const TITLES_LEFT: f32 = 36.0;
 const TITLES_RIGHT: f32 = 35.0;
@@ -117,6 +127,10 @@ impl Stage {
         (EXPANDED.0, SHORT_HEIGHT + self.drop())
     }
 
+    pub fn shelf_card(&self) -> (f32, f32) {
+        (EXPANDED.0, SHELF_HEIGHT + self.drop())
+    }
+
     /// A pill holding only the timer. It widens for a count in hours, and
     /// beside a housing it needs more than the artwork does for "59:59".
     pub fn timer(&self, hours: bool) -> (f32, f32) {
@@ -158,7 +172,13 @@ impl Stage {
     fn radius(&self, (width, height): (f32, f32), full: f32) -> f32 {
         let small = if self.notch.is_some() { 10.0 } else { 16.0 };
         let half = width.min(height) / 2.0;
-        half.min(lerp(small, EXPANDED_RADIUS, self.grown(height, full)))
+        // The short cards are capsules, like the pill they grow from.
+        let large = if full <= self.short_card().1 {
+            SHORT_HEIGHT / 2.0
+        } else {
+            EXPANDED_RADIUS
+        };
+        half.min(lerp(small, large, self.grown(height, full)))
     }
 
     /// What is painted: flush with the screen's top edge beside a housing.
@@ -186,6 +206,36 @@ pub struct Countdown {
     pub seconds: u64,
     pub fraction: f32,
     pub paused: bool,
+    pub phase: Phase,
+    /// Of focus, in all.
+    pub rounds: u8,
+}
+
+/// What the downloads read, all together.
+#[derive(Debug, Clone, Default)]
+pub struct Loading {
+    /// Unknown when a browser does not tell how much is to come.
+    pub fraction: Option<f32>,
+    /// "45%", or "45 MB" when that is all there is to say.
+    pub amount: String,
+    pub name: String,
+}
+
+/// A file that arrived, and what a click does with it.
+#[derive(Debug, Clone, Default)]
+pub struct Arrived {
+    pub name: String,
+    pub opens: bool,
+}
+
+impl Arrived {
+    pub fn verb(&self) -> &'static str {
+        if self.opens {
+            "Open"
+        } else {
+            "Show"
+        }
+    }
 }
 
 pub struct Frame<'a> {
@@ -221,15 +271,35 @@ pub struct Frame<'a> {
     pub dot: Color,
     pub dot_alpha: f32,
     pub note_alpha: f32,
-    /// The open card, or the last one, is one of the short ones.
-    pub short_card: bool,
+    /// The size of the open card, or of the last one.
+    pub card: (f32, f32),
+    /// That card is the music's, which the artwork travels to.
+    pub music_card: bool,
     pub countdown: Countdown,
     pub timer_alpha: f32,
     pub timer_card_alpha: f32,
     /// How far the circle beside the pill has moved out, in points.
     pub split: f32,
-    /// Opacity of the circle's ring, and of the circle itself without motion.
+    /// Opacity of the circle's content, and of the circle itself without motion.
     pub bubble_alpha: f32,
+    /// What is in the circle, or was last.
+    pub beside: Option<Activity>,
+    pub loading: &'a Loading,
+    pub download_alpha: f32,
+    pub arrived: &'a Arrived,
+    pub tiles: &'a [Tile],
+    pub shelf_alpha: f32,
+    pub shelf_card_alpha: f32,
+    /// Files are held over the island.
+    pub dropping: bool,
+    /// The stack on its way to another app.
+    pub dragging: Option<usize>,
+    /// The microphone, if it can be muted.
+    pub muted: bool,
+    /// 0 shows the privacy dot, 1 the microphone in its place.
+    pub badge: f32,
+    /// How far play and pause have changed places.
+    pub replaced: f32,
     /// Opacity of "Timer Done" as it pulses.
     pub pulse: f32,
     pub bars: [f32; 6],
@@ -255,6 +325,9 @@ pub enum Control {
     Pause,
     Cancel,
     Join,
+    Microphone,
+    Tile(usize),
+    Remove(usize),
 }
 
 pub struct Painter {
@@ -336,20 +409,178 @@ fn orange() -> Color {
     Color::from_rgba8(0xff, 0x9f, 0x0a, 255)
 }
 
-/// The timer's own circle, drawn first so that it emerges from under the pill.
-fn bubble(canvas: &mut PixmapMut, frame: &Frame<'_>, rect: Rect, ts: Transform) {
+fn indigo() -> Color {
+    Color::from_rgba8(0x7d, 0x7a, 0xff, 255)
+}
+
+/// What a countdown is for, at a glance.
+fn phase_color(phase: Phase) -> Color {
+    match phase {
+        Phase::Timer => orange(),
+        Phase::Focus(_) => indigo(),
+        Phase::Break(_) => green(),
+    }
+}
+
+/// The back of a button whose symbol has this color.
+fn dimmed(color: Color) -> Color {
+    let dim = |v: f32| v * 0.295;
+    Color::from_rgba(dim(color.red()), dim(color.green()), dim(color.blue()), 1.0)
+        .unwrap_or(Color::BLACK)
+}
+
+fn alert_color(alert: Alert) -> Color {
+    match alert {
+        Alert::Charging(_) | Alert::FullyCharged | Alert::Break => green(),
+        Alert::LowBattery(_) => red(),
+        Alert::Meeting | Alert::Update | Alert::Download | Alert::Downloaded => blue(),
+        Alert::TimerDone => orange(),
+        Alert::Focus | Alert::FocusDone => indigo(),
+        _ => Color::WHITE,
+    }
+}
+
+/// The key line takes on the color of what the island shows, as on iPhone.
+fn key_line(frame: &Frame<'_>) -> Color {
+    let mut line = [1.0, 1.0, 1.0, 0.08];
+    let timer = phase_color(frame.countdown.phase);
+    for (alpha, color) in [
+        (frame.media_alpha, frame.track.accent()),
+        (frame.timer_alpha.max(frame.timer_card_alpha), timer),
+        (frame.meeting_alpha.max(frame.meeting_card_alpha), blue()),
+        (frame.download_alpha, blue()),
+        (
+            frame.alert_alpha,
+            frame.alert.map_or(Color::WHITE, alert_color),
+        ),
+    ] {
+        let strength = if color == Color::WHITE { 0.08 } else { 0.24 };
+        let to = [color.red(), color.green(), color.blue(), strength];
+        for (from, to) in line.iter_mut().zip(to) {
+            *from = lerp(*from, to, alpha.clamp(0.0, 1.0));
+        }
+    }
+    Color::from_rgba(line[0], line[1], line[2], line[3]).unwrap_or(Color::TRANSPARENT)
+}
+
+/// A symbol that takes another's place: the old one shrinks away under it.
+struct Replace {
+    old: Glyph,
+    new: Glyph,
+    progress: f32,
+    motion: bool,
+}
+
+impl Replace {
+    fn play_pause(frame: &Frame<'_>, playing: bool) -> Self {
+        let (new, old) = if playing {
+            (Glyph::Pause, Glyph::Play)
+        } else {
+            (Glyph::Play, Glyph::Pause)
+        };
+        Self {
+            old,
+            new,
+            progress: frame.replaced.clamp(0.0, 1.0),
+            motion: frame.blur,
+        }
+    }
+
+    fn draw(&self, canvas: &mut PixmapMut, at: (f32, f32), size: f32, color: Color, ts: Transform) {
+        for (glyph, share) in [(self.old, 1.0 - self.progress), (self.new, self.progress)] {
+            if share > 0.001 {
+                let zoom = if self.motion { 0.5 + 0.5 * share } else { 1.0 };
+                let color = with_alpha(color, share);
+                glyph::draw(canvas, glyph, at, size * zoom, color, ts);
+            }
+        }
+    }
+}
+
+/// The round highlight behind a symbol under the pointer.
+fn highlight(
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    control: Control,
+    at: (f32, f32),
+    radius: f32,
+    ts: Transform,
+) {
+    let alpha = if frame.pressed == Some(control) {
+        46
+    } else if frame.hover == Some(control) {
+        26
+    } else {
+        return;
+    };
+    let disc = Rect::new(at.0 - radius, at.1 - radius, 2.0 * radius, 2.0 * radius);
+    let white = Color::from_rgba8(255, 255, 255, alpha);
+    fill_rect(canvas, disc, radius, white, ts);
+}
+
+/// Minutes left, or seconds in the last one: whatever fits into two digits.
+fn short_clock(seconds: u64) -> String {
+    match seconds {
+        0..=59 => seconds.to_string(),
+        60..=5940 => seconds.div_ceil(60).to_string(),
+        _ => format!("{}h", seconds.div_ceil(3600).min(99)),
+    }
+}
+
+/// An arrow in a ring that fills as the download does.
+fn loading_ring(
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    at: (f32, f32),
+    size: f32,
+    color: Color,
+    ts: Transform,
+) {
+    let fraction = frame.loading.fraction.unwrap_or(1.0);
+    glyph::draw(canvas, Glyph::Dial { fraction }, at, size, color, ts);
+    glyph::draw(canvas, Glyph::ArrowDown, at, size * 0.86, color, ts);
+}
+
+/// A second activity's own circle, drawn first so that it emerges from under
+/// the pill.
+fn bubble(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    rect: Rect,
+    ts: Transform,
+) {
     // Without motion there is no travel to hide it, so it fades instead.
     let alpha = if frame.blur { 1.0 } else { frame.bubble_alpha };
     let rim = Rect::new(rect.x - 0.5, rect.y - 0.5, BUBBLE + 1.0, BUBBLE + 1.0);
-    let white = with_alpha(Color::from_rgba8(255, 255, 255, 20), alpha);
-    fill_rect(canvas, rim, BUBBLE / 2.0 + 0.5, white, ts);
+    let color = match frame.beside {
+        Some(Activity::Timer) => phase_color(frame.countdown.phase),
+        Some(Activity::Download) => blue(),
+        _ => Color::WHITE,
+    };
+    let strength = if color == Color::WHITE { 0.08 } else { 0.24 };
+    let line = with_alpha(color, strength * alpha);
+    fill_rect(canvas, rim, BUBBLE / 2.0 + 0.5, line, ts);
     let black = with_alpha(Color::BLACK, alpha);
     fill_rect(canvas, rect, BUBBLE / 2.0, black, ts);
-    let ring = Glyph::Ring {
-        fraction: frame.countdown.fraction,
-    };
-    let color = with_alpha(orange(), frame.bubble_alpha);
-    glyph::draw(canvas, ring, rect.center(), 1.0, color, ts);
+    let color = with_alpha(color, frame.bubble_alpha);
+    let center = rect.center();
+    match frame.beside {
+        Some(Activity::Timer) => {
+            let fraction = frame.countdown.fraction;
+            glyph::draw(canvas, Glyph::Dial { fraction }, center, 1.0, color, ts);
+            let digits = Style {
+                tabular: true,
+                ..style(11.0, 600, color)
+            };
+            let value = short_clock(frame.countdown.seconds);
+            let x = center.0 - text.measure(&value, &digits) / 2.0;
+            text.draw(canvas, &value, &digits, x, center.1, None, ts);
+        }
+        Some(Activity::Download) => loading_ring(canvas, frame, center, 1.0, color, ts),
+        Some(_) => glyph::draw(canvas, Glyph::Tray, center, 1.0, color, ts),
+        None => {}
+    }
 }
 
 fn lens(canvas: &mut PixmapMut, x: f32, y: f32, ts: Transform) {
@@ -398,11 +629,7 @@ impl Painter {
         let (width, scale) = (canvas.width, canvas.scale);
         let stage = frame.stage;
         let shape = stage.shape((frame.width, frame.height));
-        let full = if frame.short_card {
-            stage.short_card().1
-        } else {
-            stage.expanded().1
-        };
+        let full = frame.card.1;
         let radius = stage.radius((frame.width, frame.height), full);
         let grown = stage.grown(shape.height, full);
         let shown = frame.bubble_alpha > 0.001 || (frame.blur && frame.split > 0.5);
@@ -432,7 +659,7 @@ impl Painter {
             shape::shadow(&mut target, shape, radius, 10.0, 28.0, color, ts);
         }
         if let Some(circle) = circle {
-            bubble(&mut target, frame, circle, ts);
+            bubble(&mut self.text, &mut target, frame, circle, ts);
         }
         // The key line that keeps the edge visible on dark desktops.
         let outline = stage.outline(shape);
@@ -442,8 +669,7 @@ impl Painter {
             outline.width + 1.0,
             outline.height + 1.0,
         );
-        let white = Color::from_rgba8(255, 255, 255, 20);
-        fill_rect(&mut target, rim, radius + 0.5, white, ts);
+        fill_rect(&mut target, rim, radius + 0.5, key_line(frame), ts);
         let Some(path) = shape::continuous_rect(outline, radius) else {
             return;
         };
@@ -451,20 +677,23 @@ impl Painter {
         // "Not Playing" is centered right over it.
         // Some alerts have content where the lens sits.
         // From ten minutes up, the digits reach the lens.
-        let long = frame.timer_alpha >= 0.5 && frame.countdown.seconds >= 600;
-        let covered = long
+        let long = frame.countdown.seconds >= 600 || frame.badge > 0.0;
+        let focus = matches!(frame.countdown.phase, Phase::Focus(_));
+        let covered = long && frame.timer_alpha >= 0.5
+            || focus && frame.timer_card_alpha >= 0.5
+            || frame.badge > 0.0 && shape.width < 80.0
             || frame.titles_alpha >= 0.5
+            || frame.download_alpha >= 0.5
+            || frame.shelf_card_alpha >= 0.5
             || frame.alert_alpha >= 0.5
-                && matches!(
+                && !matches!(
                     frame.alert,
                     Some(
-                        Alert::Volume
-                            | Alert::Output(_)
-                            | Alert::FullyCharged
-                            | Alert::Charging(100)
-                            | Alert::OnBattery(100)
-                            | Alert::TimerDone
-                            | Alert::Meeting
+                        Alert::Charging(..=99)
+                            | Alert::OnBattery(..=99)
+                            | Alert::LowBattery(_)
+                            | Alert::Update
+                            | Alert::Microphone
                     )
                 );
         // An island on its way in or out can be too small for it.
@@ -482,11 +711,12 @@ impl Painter {
         }
         // The travelling artwork stays above content that is still arriving.
         self.card(&mut target, frame, &path, ts);
-        // The artwork does not travel into the timer's card.
-        let travel = if frame.short_card { 0.0 } else { grown };
+        // The artwork does not travel into another card.
+        let travel = if frame.music_card { grown } else { 0.0 };
         self.shared(&mut target, frame, shape, travel, &path, ts);
         self.timer_card(&mut target, frame, &path, ts);
         self.meeting_card(&mut target, frame, &path, ts);
+        self.shelf_card(&mut target, frame, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
         indicator(&mut target, frame, shape, grown, ts);
     }
@@ -529,7 +759,7 @@ impl Painter {
             grown,
         );
         // Room for the indicator dot beside it.
-        let aside = 3.0 * frame.dot_alpha;
+        let aside = aside(frame, 3.0);
         let wave = lerp_rect(
             Rect::new(right - 25.5 - aside, middle - 6.0, 15.0, 12.0),
             Rect::new(shape.x + 269.0, shape.y + drop + 38.0, 18.0, 12.0),
@@ -559,34 +789,14 @@ impl Painter {
         let Some(media) = frame.media.filter(|_| alpha > 0.001) else {
             return;
         };
-        let (blur, zoom) = if frame.blur {
-            (6.0 * (1.0 - alpha) * ts.sx, 0.92 + 0.08 * alpha)
-        } else {
-            (0.0, 1.0)
-        };
-        // Content is laid out on the settled card and scales about its top center.
-        let (x, y) = frame.stage.card();
-        let inner = ts
-            .pre_translate(WINDOW_WIDTH / 2.0, y)
-            .pre_scale(zoom, zoom)
-            .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+        let (blur, (x, y), inner) = on_card(frame, alpha, ts);
         self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
             titles(text, layer, frame, (x, y), inner);
             progress(text, layer, frame, media, (x, y), inner);
-            let toggle = if media.playing {
-                Glyph::Pause
-            } else {
-                Glyph::Play
-            };
-            for (control, glyph, center, enabled) in [
-                (
-                    Control::Previous,
-                    Glyph::Previous,
-                    PREVIOUS,
-                    media.can_previous,
-                ),
-                (Control::Toggle, toggle, TOGGLE, true),
-                (Control::Next, Glyph::Next, NEXT, media.can_next),
+            for (control, center, enabled) in [
+                (Control::Previous, PREVIOUS, media.can_previous),
+                (Control::Toggle, TOGGLE, true),
+                (Control::Next, NEXT, media.can_next),
             ] {
                 let color = if !enabled {
                     gray(0x55)
@@ -601,7 +811,17 @@ impl Painter {
                     1.0
                 };
                 let at = (x + center.0, y + center.1);
-                glyph::draw(layer, glyph, at, size, color, inner);
+                if enabled {
+                    highlight(layer, frame, control, at, 24.0, inner);
+                }
+                match control {
+                    Control::Previous => {
+                        glyph::draw(layer, Glyph::Previous, at, size, color, inner);
+                    }
+                    Control::Next => glyph::draw(layer, Glyph::Next, at, size, color, inner),
+                    _ => Replace::play_pause(frame, media.playing)
+                        .draw(layer, at, size, color, inner),
+                }
             }
         });
     }
@@ -617,34 +837,16 @@ impl Painter {
         if alpha <= 0.001 {
             return;
         }
-        let (blur, zoom) = arriving(frame, alpha, ts);
-        let (x, y) = frame.stage.card();
-        let inner = ts
-            .pre_translate(WINDOW_WIDTH / 2.0, y)
-            .pre_scale(zoom, zoom)
-            .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+        let (blur, (x, y), inner) = on_card(frame, alpha, ts);
+        let Countdown { phase, rounds, .. } = frame.countdown;
         self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
-            let pause = if frame.countdown.paused {
-                Glyph::Play
-            } else {
-                Glyph::Pause
-            };
-            for (control, glyph, size, center, back, tint) in [
-                (
-                    Control::Pause,
-                    pause,
-                    0.55,
-                    PAUSE,
-                    Color::from_rgba8(0x4a, 0x2f, 0x05, 255),
-                    orange(),
-                ),
+            let tint = phase_color(phase);
+            for (control, center, back) in [
+                (Control::Pause, PAUSE, dimmed(tint)),
                 (
                     Control::Cancel,
-                    Glyph::Xmark,
-                    1.0,
                     CANCEL,
                     Color::from_rgba8(0x33, 0x33, 0x36, 255),
-                    Color::WHITE,
                 ),
             ] {
                 let scale = if frame.pressed == Some(control) {
@@ -656,27 +858,49 @@ impl Painter {
                 let radius = BUTTON_RADIUS * scale;
                 let disc = Rect::new(at.0 - radius, at.1 - radius, 2.0 * radius, 2.0 * radius);
                 fill_rect(layer, disc, radius, back, inner);
-                glyph::draw(layer, glyph, at, size * scale, tint, inner);
+                highlight(layer, frame, control, at, radius, inner);
+                if control == Control::Pause {
+                    Replace::play_pause(frame, !frame.countdown.paused).draw(
+                        layer,
+                        at,
+                        0.55 * scale,
+                        tint,
+                        inner,
+                    );
+                } else {
+                    glyph::draw(layer, Glyph::Xmark, at, scale, Color::WHITE, inner);
+                }
             }
+            // Hours need the room that the label would otherwise lose.
+            let size = if frame.countdown.seconds >= 3600 {
+                28.0
+            } else {
+                34.0
+            };
             let big = Style {
                 tabular: true,
-                ..style(34.0, 400, orange())
+                ..style(size, 400, tint)
             };
             let value = clock(frame.countdown.seconds);
-            let start = x + EXPANDED.0 - 22.0 - text.measure(&value, &big);
+            let start = x + EXPANDED.0 - 24.0 - text.measure(&value, &big);
             text.draw(layer, &value, &big, start, y + PAUSE.1, None, inner);
-            let small = style(14.5, 600, orange());
-            let label = start - 8.0 - text.measure("Timer", &small);
+            let small = style(14.5, 600, tint);
+            let (label, round) = match phase {
+                Phase::Timer => ("Timer", None),
+                Phase::Focus(round) => ("Focus", Some(round)),
+                Phase::Break(_) => ("Break", None),
+            };
+            let end = start - 8.0;
+            let from = end - text.measure(label, &small);
             // On the same baseline as the digits.
-            text.draw(
-                layer,
-                "Timer",
-                &small,
-                label,
-                y + PAUSE.1 + 7.0,
-                None,
-                inner,
-            );
+            let line = y + PAUSE.1 + size * 0.36 - 5.2;
+            text.draw(layer, label, &small, from, line, None, inner);
+            if let Some(round) = round.filter(|_| rounds > 1) {
+                let count = format!("{round} of {rounds}");
+                let quiet = style(11.5, 500, gray(0x98));
+                let from = end - text.measure(&count, &quiet);
+                text.draw(layer, &count, &quiet, from, line - 16.0, None, inner);
+            }
         });
     }
 
@@ -691,14 +915,9 @@ impl Painter {
         let Some(meeting) = frame.meeting.filter(|_| alpha > 0.001) else {
             return;
         };
-        let (blur, zoom) = arriving(frame, alpha, ts);
-        let (x, y) = frame.stage.card();
-        let inner = ts
-            .pre_translate(WINDOW_WIDTH / 2.0, y)
-            .pre_scale(zoom, zoom)
-            .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+        let (blur, (x, y), inner) = on_card(frame, alpha, ts);
         self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
-            let mut right = x + EXPANDED.0 - 22.0;
+            let mut right = x + EXPANDED.0 - 24.0;
             if meeting.link.is_some() {
                 let on = frame.pressed == Some(Control::Join);
                 let size = if on { frame.press } else { 1.0 };
@@ -718,10 +937,10 @@ impl Painter {
                 m if m > 0 => format!("In {m} min"),
                 m => format!("Started {} min ago", -m),
             };
-            let left = x + 22.0;
+            let left = x + 24.0;
             for (value, style, middle) in [
-                (meeting.title.as_str(), title_style(), 33.0),
-                (when.as_str(), style(13.0, 400, gray(0x98)), 52.5),
+                (meeting.title.as_str(), title_style(), 27.0),
+                (when.as_str(), style(13.0, 500, gray(0x98)), 46.0),
             ] {
                 let long = text.measure(value, &style) > right - left;
                 let clip = Clip {
@@ -731,6 +950,47 @@ impl Painter {
                     fade_right: if long { 18.0 } else { 0.0 },
                 };
                 text.draw(layer, value, &style, left, y + middle, Some(clip), inner);
+            }
+        });
+    }
+
+    fn shelf_card(
+        &mut self,
+        canvas: &mut PixmapMut,
+        frame: &Frame<'_>,
+        clip: &Path,
+        ts: Transform,
+    ) {
+        let alpha = frame.shelf_card_alpha;
+        if alpha <= 0.001 {
+            return;
+        }
+        let (blur, (x, y), inner) = on_card(frame, alpha, ts);
+        self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+            let lit = Color::from_rgba8(255, 255, 255, if frame.dropping { 41 } else { 20 });
+            if frame.tiles.is_empty() {
+                // An inset container, its corners concentric with the card's.
+                let inset = 10.0;
+                let (width, height) = (EXPANDED.0 - 2.0 * inset, SHELF_HEIGHT - 2.0 * inset);
+                let place = Rect::new(x + inset, y + inset, width, height);
+                fill_rect(layer, place, EXPANDED_RADIUS - inset, lit, inner);
+                let words = style(14.5, 600, Color::WHITE);
+                let label = "Drop Files Here";
+                let all = 17.0 + 9.0 + text.measure(label, &words);
+                let (start, middle) = (x + (EXPANDED.0 - all) / 2.0, y + SHELF_HEIGHT / 2.0);
+                let tint = if frame.dropping { blue() } else { Color::WHITE };
+                glyph::draw(layer, Glyph::Tray, (start + 8.5, middle), 1.0, tint, inner);
+                text.draw(layer, label, &words, start + 26.0, middle, None, inner);
+                return;
+            }
+            for (index, tile) in frame.tiles.iter().enumerate() {
+                shelf_tile(text, layer, frame, index, tile, (x, y), inner);
+            }
+            if frame.dropping && frame.tiles.len() < SHELF_ROOM {
+                let cell = tile_place(frame.tiles.len());
+                let place = Rect::new(x + cell.x, y + cell.y, TILE, TILE);
+                fill_rect(layer, place, 12.0, lit, inner);
+                glyph::draw(layer, Glyph::ArrowDown, place.center(), 1.3, blue(), inner);
             }
         });
     }
@@ -778,7 +1038,7 @@ impl Painter {
                     m if m > 0 => format!("{m}m"),
                     _ => "Now".to_string(),
                 };
-                let end = shape.x + shape.width - 12.0 - 2.0 * frame.dot_alpha;
+                let end = shape.x + shape.width - 12.0 - aside(frame, 2.0);
                 let start = end - text.measure(&value, &digits);
                 text.draw(layer, &value, &digits, start, middle, None, ts);
             });
@@ -790,17 +1050,52 @@ impl Painter {
                 let ring = Glyph::Ring {
                     fraction: frame.countdown.fraction,
                 };
-                let at = (shape.x + 18.0, middle);
-                glyph::draw(layer, ring, at, 1.0, orange(), ts);
+                let tint = phase_color(frame.countdown.phase);
+                // Concentric with the pill's round end.
+                glyph::draw(layer, ring, (shape.x + 16.0, middle), 1.12, tint, ts);
                 let digits = Style {
                     tabular: true,
-                    ..style(12.5, 600, orange())
+                    ..alert_style(tint)
                 };
                 let value = clock(frame.countdown.seconds);
                 // Room for the indicator dot beside it.
-                let end = shape.x + shape.width - 11.0 - 2.0 * frame.dot_alpha;
+                let end = shape.x + shape.width - 12.0 - aside(frame, 2.0);
                 let start = end - text.measure(&value, &digits);
                 text.draw(layer, &value, &digits, start, middle, None, ts);
+            });
+        }
+        for (alpha, tint) in [
+            (frame.download_alpha, blue()),
+            (frame.shelf_alpha, Color::WHITE),
+        ] {
+            if alpha <= 0.001 {
+                continue;
+            }
+            let (blur, _) = arriving(frame, alpha, ts);
+            self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+                let count;
+                let value = if tint == Color::WHITE {
+                    let at = (shape.x + 19.0, middle);
+                    glyph::draw(layer, Glyph::Tray, at, 1.0, tint, ts);
+                    count = frame
+                        .tiles
+                        .iter()
+                        .map(|t| t.count)
+                        .sum::<usize>()
+                        .to_string();
+                    &count
+                } else {
+                    let at = (shape.x + 16.0, middle);
+                    loading_ring(layer, frame, at, 0.76, tint, ts);
+                    &frame.loading.amount
+                };
+                let digits = Style {
+                    tabular: true,
+                    ..alert_style(tint)
+                };
+                let end = shape.x + shape.width - 12.0 - aside(frame, 2.0);
+                let start = end - text.measure(value, &digits);
+                text.draw(layer, value, &digits, start, middle, None, ts);
             });
         }
         if let Some(alert) = frame.alert.filter(|_| frame.alert_alpha > 0.001) {
@@ -810,10 +1105,7 @@ impl Painter {
                 .pre_translate(WINDOW_WIDTH / 2.0, middle)
                 .pre_scale(zoom, zoom)
                 .pre_translate(-WINDOW_WIDTH / 2.0, -middle);
-            let pulse = match alert {
-                Alert::TimerDone => frame.pulse,
-                _ => 1.0,
-            };
+            let pulse = if alert.is_timer() { frame.pulse } else { 1.0 };
             let opacity = frame.alert_alpha * pulse;
             self.layered(canvas, opacity, blur, clip, ts, |text, layer| {
                 alert_content(text, layer, frame, alert, (settled, middle), inner);
@@ -847,10 +1139,114 @@ fn arriving(frame: &Frame<'_>, alpha: f32, ts: Transform) -> (f32, f32) {
     }
 }
 
-const PADDING: f32 = 14.0;
+/// Blur, the settled card's corner, and how to draw content that is `alpha` of
+/// the way in. It scales about the card's top center.
+fn on_card(frame: &Frame<'_>, alpha: f32, ts: Transform) -> (f32, (f32, f32), Transform) {
+    let (blur, zoom) = arriving(frame, alpha, ts);
+    let (x, y) = frame.stage.card();
+    let inner = ts
+        .pre_translate(WINDOW_WIDTH / 2.0, y)
+        .pre_scale(zoom, zoom)
+        .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+    (blur, (x, y), inner)
+}
 
-fn quiet_style() -> Style {
-    style(12.5, 400, gray(0x8e))
+/// What the end of a pill gives up to the dot, or to the microphone.
+fn aside(frame: &Frame<'_>, dot: f32) -> f32 {
+    lerp(dot, 12.0, frame.badge) * frame.dot_alpha
+}
+
+/// A place on the shelf, from the card's top-left corner.
+pub fn tile_place(index: usize) -> Rect {
+    Rect::new(17.0 + index as f32 * TILE_STEP, 16.0, TILE, TILE)
+}
+
+/// Where a stack's remove button is, from the card's top-left corner.
+pub fn remove_place(index: usize) -> (f32, f32) {
+    let cell = tile_place(index);
+    (cell.x + 7.0, cell.y + 5.0)
+}
+
+/// The microphone or its dot on a card, from the card's top-left corner.
+pub fn mic_on_card(music: bool) -> (f32, f32) {
+    // The shorter cards are rounder, with less room in the corner.
+    let (right, y) = if music { (20.0, 18.0) } else { (28.0, 12.0) };
+    (EXPANDED.0 - right, y)
+}
+
+/// A stack of files, as Finder would show it, with its name below.
+fn shelf_tile(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    index: usize,
+    tile: &Tile,
+    (x, y): (f32, f32),
+    ts: Transform,
+) {
+    let cell = tile_place(index);
+    let center = (x + cell.x + TILE / 2.0, y + cell.y + TILE / 2.0);
+    let on = frame.pressed == Some(Control::Tile(index));
+    let size = if on { frame.press } else { 1.0 };
+    let opacity = if frame.dragging == Some(index) {
+        0.35
+    } else {
+        1.0
+    };
+    if tile.folder {
+        let color = with_alpha(Color::from_rgba8(0x64, 0xb5, 0xf6, 255), opacity);
+        glyph::draw(canvas, Glyph::Folder, center, size, color, ts);
+    } else {
+        let paper = with_alpha(gray(0xf2), opacity);
+        let mut front = center;
+        if tile.count > 1 {
+            let behind = (center.0 + 3.0, center.1 - 2.0);
+            let color = with_alpha(gray(0x9a), opacity);
+            glyph::draw(canvas, Glyph::Page, behind, size * 0.95, color, ts);
+            front = (center.0 - 2.0, center.1 + 1.0);
+        }
+        glyph::draw(canvas, Glyph::Page, front, size * 0.98, paper, ts);
+        let kind = style(11.0 * size, 700, with_alpha(gray(0x5c), opacity));
+        let start = front.0 - text.measure(&tile.kind, &kind) / 2.0;
+        text.draw(canvas, &tile.kind, &kind, start, front.1 + 9.0, None, ts);
+    }
+    let name = style(11.0, 500, gray(0x98));
+    let (left, right) = (
+        center.0 - TILE_STEP / 2.0 + 3.0,
+        center.0 + TILE_STEP / 2.0 - 3.0,
+    );
+    let width = text.measure(&tile.name, &name);
+    let long = width > right - left;
+    let clip = Clip {
+        left,
+        right,
+        fade_left: 0.0,
+        fade_right: if long { 12.0 } else { 0.0 },
+    };
+    let start = if long { left } else { center.0 - width / 2.0 };
+    let below = y + cell.y + TILE + 9.0;
+    text.draw(canvas, &tile.name, &name, start, below, Some(clip), ts);
+
+    let remove = Control::Remove(index);
+    let near = [Some(Control::Tile(index)), Some(remove)];
+    if near.contains(&frame.hover) && !frame.dropping {
+        let at = remove_place(index);
+        let at = (x + at.0, y + at.1);
+        let r = REMOVE_RADIUS;
+        let disc = Rect::new(at.0 - r, at.1 - r, 2.0 * r, 2.0 * r);
+        let lit = frame.hover == Some(remove);
+        fill_rect(canvas, disc, r, gray(if lit { 0x63 } else { 0x48 }), ts);
+        glyph::draw(canvas, Glyph::Xmark, at, 0.62, Color::WHITE, ts);
+    }
+}
+
+const PADDING: f32 = 14.0;
+/// What an alert with a symbol and a name needs besides its two texts.
+pub const NAMED: f32 = 2.0 * PADDING + 18.0 + 8.0 + 12.0;
+
+/// HIG: medium weight or heavier for text this small.
+pub fn quiet_style() -> Style {
+    style(12.5, 500, gray(0x8e))
 }
 
 /// Title and artist between the artwork and the waveform. Beside a housing
@@ -866,7 +1262,7 @@ fn side_by_side(
 ) {
     let middle = pill.y + pill.height / 2.0;
     let left = pill.x + TITLES_LEFT;
-    let right = pill.x + pill.width - TITLES_RIGHT - 3.0 * frame.dot_alpha;
+    let right = pill.x + pill.width - TITLES_RIGHT - aside(frame, 3.0);
     let mut title = alert_style(Color::WHITE);
     let mut artist = quiet_style();
     title.color = with_alpha(title.color, alpha);
@@ -905,61 +1301,83 @@ fn alert_content(
     (pill, middle): (Rect, f32),
     ts: Transform,
 ) {
-    let (left, right) = (pill.x + PADDING, pill.x + pill.width - PADDING);
-    let (green, red) = (green(), red());
-    let label = alert_style;
-    let (words, percent, words_color, color) = match alert {
-        Alert::Charging(p) => ("Charging", p, Color::WHITE, green),
-        Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE, red),
-        Alert::OnBattery(p) => ("On Battery", p, Color::WHITE, Color::WHITE),
-        Alert::FullyCharged => ("Fully Charged", 100, green, green),
+    let (left, right) = (
+        pill.x + PADDING,
+        pill.x + pill.width - PADDING - 10.0 * frame.badge * frame.dot_alpha,
+    );
+    let tint = alert_color(alert);
+    let at = (left + 9.0, middle);
+    let mut ending = |canvas: &mut PixmapMut, value: &str, style: &Style| {
+        let start = right - text.measure(value, style);
+        text.draw(canvas, value, style, start, middle, None, ts);
+        start
+    };
+    let (words, percent, words_color) = match alert {
+        Alert::Charging(p) => ("Charging", p, Color::WHITE),
+        Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE),
+        Alert::OnBattery(p) => ("On Battery", p, Color::WHITE),
+        Alert::FullyCharged => ("Fully Charged", 100, tint),
         Alert::Update => {
-            let white = label(Color::WHITE);
+            ending(canvas, frame.version, &alert_style(tint));
+            let white = alert_style(Color::WHITE);
             text.draw(canvas, "New Version", &white, left, middle, None, ts);
-            let blue = label(blue());
-            let start = right - text.measure(frame.version, &blue);
-            text.draw(canvas, frame.version, &blue, start, middle, None, ts);
             return;
         }
         Alert::Meeting => {
-            glyph::draw(
-                canvas,
-                Glyph::Calendar,
-                (left + 8.0, middle),
-                0.94,
-                blue(),
-                ts,
-            );
+            glyph::draw(canvas, Glyph::Calendar, at, 0.94, tint, ts);
             let when = match frame.minutes {
                 m if m > 0 => format!("in {m} min"),
                 _ => "Now".to_string(),
             };
-            let quiet = quiet_style();
-            let end = right - text.measure(&when, &quiet);
-            text.draw(canvas, &when, &quiet, end, middle, None, ts);
+            let end = ending(canvas, &when, &quiet_style());
             let title = frame.meeting.map_or("", |m| m.title.as_str());
-            let start = left + 16.0 + 8.0;
-            let limit = match frame.stage.notch {
-                Some(n) => (WINDOW_WIDTH - n.width) / 2.0 - 6.0,
-                None => end - 8.0,
-            };
-            let white = label(Color::WHITE);
-            let long = text.measure(title, &white) > limit - start;
-            let clip = Clip {
-                left: start,
-                right: limit,
-                fade_left: 0.0,
-                fade_right: if long { 16.0 } else { 0.0 },
-            };
-            text.draw(canvas, title, &white, start, middle, Some(clip), ts);
+            named(text, canvas, frame, title, (left, end, middle), ts);
             return;
         }
-        Alert::TimerDone => {
-            let ring = Glyph::Ring { fraction: 1.0 };
-            glyph::draw(canvas, ring, (left + 9.0, middle), 1.0, orange(), ts);
-            let words = label(orange());
-            let start = right - text.measure("Timer Done", &words);
-            text.draw(canvas, "Timer Done", &words, start, middle, None, ts);
+        Alert::Download => {
+            loading_ring(canvas, frame, at, 0.76, tint, ts);
+            let amount = Style {
+                tabular: true,
+                ..alert_style(tint)
+            };
+            let end = ending(canvas, &frame.loading.amount, &amount);
+            let name = &frame.loading.name;
+            named(text, canvas, frame, name, (left, end, middle), ts);
+            return;
+        }
+        Alert::Downloaded => {
+            glyph::draw(canvas, Glyph::Check, at, 1.0, tint, ts);
+            let end = ending(canvas, frame.arrived.verb(), &alert_style(tint));
+            let name = &frame.arrived.name;
+            named(text, canvas, frame, name, (left, end, middle), ts);
+            return;
+        }
+        Alert::ShelfFull => {
+            glyph::draw(canvas, Glyph::Tray, at, 1.0, tint, ts);
+            ending(canvas, "Shelf Full", &alert_style(tint));
+            return;
+        }
+        Alert::Microphone => {
+            let muted = frame.muted;
+            let (tint, state) = if muted {
+                (red(), "Muted")
+            } else {
+                (Color::WHITE, "On")
+            };
+            let icon = Glyph::Microphone { muted };
+            glyph::draw(canvas, icon, at, 1.0, tint, ts);
+            ending(canvas, state, &alert_style(tint));
+            return;
+        }
+        Alert::TimerDone | Alert::Break | Alert::Focus | Alert::FocusDone => {
+            glyph::draw(canvas, Glyph::Ring { fraction: 1.0 }, at, 1.12, tint, ts);
+            let words = match alert {
+                Alert::Break => "Break Time",
+                Alert::Focus => "Focus Time",
+                Alert::FocusDone => "Focus Done",
+                _ => "Timer Done",
+            };
+            ending(canvas, words, &alert_style(tint));
             return;
         }
         Alert::Volume => {
@@ -971,10 +1389,10 @@ fn alert_content(
                 _ => 3,
             };
             let icon = Glyph::Speaker { waves, muted };
-            glyph::draw(canvas, icon, (left + 9.0, middle), 1.0, Color::WHITE, ts);
+            glyph::draw(canvas, icon, at, 1.0, Color::WHITE, ts);
             // Beside a housing there is less than the full length.
             let room = frame.stage.notch.map_or(90.0, |n| {
-                ((pill.width - n.width) / 2.0 - PADDING - 6.0).clamp(0.0, 90.0)
+                (right - (WINDOW_WIDTH + n.width) / 2.0 - 6.0).clamp(0.0, 90.0)
             });
             let bar = Rect::new(right - room, middle - 2.75, room, 5.5);
             fill_rect(canvas, bar, 2.75, Color::from_rgba8(255, 255, 255, 31), ts);
@@ -995,49 +1413,59 @@ fn alert_content(
                     muted: false,
                 }
             };
-            glyph::draw(canvas, icon, (left + 9.0, middle), 1.0, Color::WHITE, ts);
-            let connected = match frame.output_battery {
+            glyph::draw(canvas, icon, at, 1.0, Color::WHITE, ts);
+            let end = match frame.output_battery {
                 Some(percent) => {
-                    let color = if percent <= 20 { red } else { Color::WHITE };
+                    let color = if percent <= 20 { red() } else { Color::WHITE };
                     charge(text, canvas, percent, color, (right, middle), ts)
                 }
-                None => {
-                    let quiet = quiet_style();
-                    let start = right - text.measure("Connected", &quiet);
-                    text.draw(canvas, "Connected", &quiet, start, middle, None, ts);
-                    start
-                }
+                None => ending(canvas, "Connected", &quiet_style()),
             };
-            let white = label(Color::WHITE);
-            let start = left + 18.0 + 8.0;
-            let limit = match frame.stage.notch {
-                Some(n) => (WINDOW_WIDTH - n.width) / 2.0 - 6.0,
-                None => connected - 8.0,
-            };
-            let long = text.measure(frame.output_name, &white) > limit - start;
             // Beside a housing a cut-off name says less than none.
-            if !(long && frame.stage.notch.is_some()) {
-                let clip = Clip {
-                    left: start,
-                    right: limit,
-                    fade_left: 0.0,
-                    fade_right: if long { 16.0 } else { 0.0 },
-                };
-                text.draw(
-                    canvas,
-                    frame.output_name,
-                    &white,
-                    start,
-                    middle,
-                    Some(clip),
-                    ts,
-                );
+            let white = alert_style(Color::WHITE);
+            let room = name_end(frame, end) - left - NAME_INSET;
+            if frame.stage.notch.is_none() || text.measure(frame.output_name, &white) <= room {
+                let name = frame.output_name;
+                named(text, canvas, frame, name, (left, end, middle), ts);
             }
             return;
         }
     };
-    text.draw(canvas, words, &label(words_color), left, middle, None, ts);
-    charge(text, canvas, percent, color, (right, middle), ts);
+    let words_style = alert_style(words_color);
+    text.draw(canvas, words, &words_style, left, middle, None, ts);
+    charge(text, canvas, percent, tint, (right, middle), ts);
+}
+
+/// Where a name starts, after its symbol.
+const NAME_INSET: f32 = 18.0 + 8.0;
+
+/// Where a name has to end: before the housing, or before what follows it.
+fn name_end(frame: &Frame<'_>, next: f32) -> f32 {
+    match frame.stage.notch {
+        Some(n) => (WINDOW_WIDTH - n.width) / 2.0 - 6.0,
+        None => next - 8.0,
+    }
+}
+
+/// A name after a symbol. It fades out when it is too long.
+fn named(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    name: &str,
+    (left, next, middle): (f32, f32, f32),
+    ts: Transform,
+) {
+    let (start, limit) = (left + NAME_INSET, name_end(frame, next));
+    let white = alert_style(Color::WHITE);
+    let long = text.measure(name, &white) > limit - start;
+    let clip = Clip {
+        left: start,
+        right: limit,
+        fade_left: 0.0,
+        fade_right: if long { 16.0 } else { 0.0 },
+    };
+    text.draw(canvas, name, &white, start, middle, Some(clip), ts);
 }
 
 /// A battery and its percentage, ending at `right`. Returns where it starts.
@@ -1061,8 +1489,8 @@ fn charge(
     x
 }
 
-/// The microphone or camera dot: at the right end of a pill, and at the top
-/// right of a card.
+/// The microphone or camera dot, or the microphone itself once there is something
+/// to say about it: at the right end of a pill, and at the top right of a card.
 fn indicator(canvas: &mut PixmapMut, frame: &Frame<'_>, shape: Rect, grown: f32, ts: Transform) {
     if frame.dot_alpha <= 0.001 {
         return;
@@ -1071,18 +1499,32 @@ fn indicator(canvas: &mut PixmapMut, frame: &Frame<'_>, shape: Rect, grown: f32,
     if let Some(n) = frame.stage.notch.filter(|_| frame.note_alpha >= 0.5) {
         middle = shape.y + n.height + 11.0;
     }
-    let right = shape.x + shape.width;
-    let x = right - lerp(6.0, 20.0, grown);
-    let y = lerp(middle, shape.y + frame.stage.drop() + 18.0, grown);
+    let card = mic_on_card(frame.music_card);
+    let x = shape.x + shape.width - lerp(lerp(6.0, 11.0, frame.badge), EXPANDED.0 - card.0, grown);
+    let y = lerp(middle, shape.y + frame.stage.drop() + card.1, grown);
     // Nothing is drawn where the camera housing is.
+    let half = lerp(2.5, 4.5, frame.badge);
     let hidden = frame
         .stage
         .notch
-        .is_some_and(|n| x - 2.5 < (WINDOW_WIDTH + n.width) / 2.0 && y - 2.5 < n.height);
-    if !hidden {
-        if let Some(path) = PathBuilder::from_circle(x, y, 2.5) {
-            shape::fill(canvas, &path, with_alpha(frame.dot, frame.dot_alpha), ts);
-        }
+        .is_some_and(|n| x - half < (WINDOW_WIDTH + n.width) / 2.0 && y - half < n.height);
+    if hidden {
+        return;
+    }
+    if let Some(path) = PathBuilder::from_circle(x, y, 2.5) {
+        let color = with_alpha(frame.dot, frame.dot_alpha * (1.0 - frame.badge));
+        shape::fill(canvas, &path, color, ts);
+    }
+    if frame.badge > 0.001 {
+        let color = if frame.muted { red() } else { orange() };
+        let color = with_alpha(color, frame.dot_alpha * frame.badge);
+        let icon = Glyph::Microphone { muted: frame.muted };
+        let size = if frame.blur {
+            lerp(0.4, 0.8, frame.badge)
+        } else {
+            0.8
+        };
+        glyph::draw(canvas, icon, (x, y), size, color, ts);
     }
 }
 
@@ -1209,9 +1651,35 @@ mod tests {
             let full = stage.expanded();
             assert_eq!(stage.radius(full, full.1), EXPANDED_RADIUS);
             let timer = stage.short_card();
-            assert_eq!(stage.radius(timer, timer.1), EXPANDED_RADIUS);
+            assert_eq!(stage.radius(timer, timer.1), SHORT_HEIGHT / 2.0);
+            // The buttons share the center of the card's round end.
+            assert_eq!(PAUSE.0, SHORT_HEIGHT / 2.0);
+            let shelf = stage.shelf_card();
+            assert_eq!(stage.radius(shelf, shelf.1), EXPANDED_RADIUS);
         }
         assert_eq!(Stage::default().radius((118.0, 30.0), 164.0), 15.0);
+    }
+
+    #[test]
+    fn the_circle_reads_in_two_digits() {
+        for (seconds, short) in [
+            (0, "0"),
+            (59, "59"),
+            (60, "1"),
+            (61, "2"),
+            (5940, "99"),
+            (5941, "2h"),
+        ] {
+            assert_eq!(short_clock(seconds), short);
+        }
+    }
+
+    #[test]
+    fn a_full_shelf_fits_its_card() {
+        let last = tile_place(SHELF_ROOM - 1);
+        assert_eq!(last.x + last.width, EXPANDED.0 - tile_place(0).x);
+        let (x, y) = remove_place(0);
+        assert!(x >= REMOVE_RADIUS && y >= REMOVE_RADIUS);
     }
 
     const NOTCHED: Stage = Stage {

@@ -18,7 +18,10 @@ const NOTCH: Notch = Notch {
 };
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
      volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic \
-     titles meeting meetingsoon meetingcard update outputbattery";
+     titles meeting meetingsoon meetingcard update outputbattery focus focuscard break breakcard \
+     focusdone longtimer download downloadunknown downloadalert downloaded downloadmusic shelf \
+     shelfcard shelfhover shelfempty shelfdrop shelfdropmore shelffull shelfmusic micmuted \
+     micmutedidle micmutedtimer micmutedcard michover micalert micalerton playhover";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -120,6 +123,87 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     };
     match state {
         "idle" => {}
+        "longtimer" => view.start_timer(Duration::from_secs(5400), start),
+        "focus" | "focuscard" | "break" | "breakcard" | "focusdone" => {
+            let rounds = if state == "focusdone" { 1 } else { 4 };
+            let minutes = |m: u64| Duration::from_secs(m * 60);
+            let work = if rounds == 1 {
+                Duration::from_millis(100)
+            } else {
+                minutes(25)
+            };
+            view.start_focus(work, minutes(5), rounds, start);
+            if state.starts_with("break") {
+                view.skip_phase(start);
+            }
+        }
+        "download" | "downloadunknown" | "downloadalert" | "downloadmusic" => {
+            if state == "downloadmusic" {
+                view.set_media(Some(track(state)), start);
+            }
+            let download = Download {
+                id: "a".into(),
+                name: "ubuntu-26.04-desktop.iso".into(),
+                received: 452_000_000,
+                total: (state != "downloadunknown").then_some(1_000_000_000),
+            };
+            view.set_downloads(vec![download], start);
+        }
+        "downloaded" => {
+            let file = Downloaded {
+                name: "Boarding pass.pdf".into(),
+                path: "/nowhere/Boarding pass.pdf".into(),
+            };
+            view.set_downloaded(file, start);
+        }
+        "shelf" | "shelfcard" | "shelfhover" | "shelfdropmore" | "shelffull" | "shelfmusic" => {
+            if state == "shelfmusic" {
+                view.set_media(Some(track(state)), start);
+            }
+            let drops: &[&[&str]] = &[
+                &["Boarding pass.pdf"],
+                &["IMG_2041.heic", "IMG_2042.heic", "IMG_2043.heic"],
+                &["/usr"],
+                &["Budget.xlsx"],
+                &["notes.txt"],
+                &["one more.txt"],
+            ];
+            let count = if state == "shelffull" { 6 } else { 4 };
+            for drop in &drops[..count] {
+                let files = drop.iter().map(Into::into).collect();
+                view.files(
+                    FileDrag::Dropped {
+                        x: 210.0,
+                        y: 20.0,
+                        files,
+                    },
+                    start,
+                );
+            }
+            if state == "shelfdropmore" {
+                view.files(FileDrag::Over { x: 210.0, y: 20.0 }, start);
+            }
+        }
+        "shelfempty" => view.open_shelf(start),
+        "shelfdrop" => view.files(FileDrag::Over { x: 210.0, y: 20.0 }, start),
+        "micalert" | "micalerton" => {
+            let muted = state == "micalert";
+            view.set_microphone(Some(!muted), start);
+            view.set_microphone(Some(muted), start);
+        }
+        "micmuted" | "micmutedidle" | "micmutedtimer" | "micmutedcard" | "michover" => {
+            match state {
+                "micmutedidle" => {}
+                "micmutedtimer" => view.start_timer(Duration::from_secs(300), start),
+                _ => view.set_media(Some(track(state)), start),
+            }
+            view.set_microphone(Some(state != "michover"), start);
+            let privacy = Privacy {
+                microphone: true,
+                camera: false,
+            };
+            view.set_privacy(privacy, start);
+        }
         "timer" | "timercard" => view.start_timer(Duration::from_secs(300), start),
         "timerdone" => view.start_timer(Duration::from_millis(100), start),
         "timermusic" => {
@@ -198,15 +282,41 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
         "empty" => click(&mut view, start),
         _ => view.set_media(Some(track(state)), start),
     }
-    let long = matches!(state, "meeting" | "meetingcard");
+    let long = matches!(
+        state,
+        "meeting" | "meetingcard" | "break" | "breakcard" | "shelf" | "shelfmusic"
+    );
     let settled = run(&mut view, if long { 8000 } else { 1000 });
+    let mut last = settled;
     if matches!(
         state,
-        "expanded" | "paused" | "expanding" | "longtitle" | "camera" | "timercard" | "meetingcard"
+        "expanded"
+            | "paused"
+            | "expanding"
+            | "longtitle"
+            | "camera"
+            | "timercard"
+            | "meetingcard"
+            | "focuscard"
+            | "breakcard"
+            | "longtimer"
+            | "downloadalert"
+            | "micmutedcard"
+            | "playhover"
     ) {
         click(&mut view, settled);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);
-        run(&mut view, if state == "expanding" { 128 } else { 900 });
+        last = run(&mut view, if state == "expanding" { 128 } else { 900 });
+    }
+    let hover = match state {
+        "playhover" => Some((210.0, 137.0)),
+        "michover" => Some((264.0, 20.0)),
+        "shelfhover" => Some((153.0, 45.0)),
+        _ => None,
+    };
+    if let Some((x, y)) = hover {
+        view.pointer(PointerEvent::Moved { x, y }, last);
+        run(&mut view, 300);
     }
 
     let mut wallpaper = Pixmap::new(width, height)?;
