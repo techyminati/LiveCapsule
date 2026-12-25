@@ -524,6 +524,7 @@ pub(crate) mod tests {
             name: name.into(),
             kind,
             wireless: kind != OutputKind::BuiltIn,
+            battery: None,
         })
     }
 

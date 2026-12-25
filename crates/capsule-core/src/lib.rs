@@ -96,6 +96,14 @@ pub struct Settings {
     pub show_island: bool,
     /// Show the island only while it has something to say.
     pub hide_when_idle: bool,
+    pub hide_in_fullscreen: bool,
+    pub display: Display,
+    /// Show the title and artist for a moment when the song changes.
+    pub show_song_titles: bool,
+    /// Off until asked for: it reads the person's calendar.
+    pub show_meetings: bool,
+    /// Off until asked for: it contacts GitHub once a day.
+    pub check_for_updates: bool,
     /// Draw the faint camera lens seen in the reference photos.
     pub show_lens: bool,
 }
@@ -105,6 +113,11 @@ impl Default for Settings {
         Self {
             show_island: true,
             hide_when_idle: false,
+            hide_in_fullscreen: true,
+            display: Display::Main,
+            show_song_titles: true,
+            show_meetings: false,
+            check_for_updates: false,
             show_lens: true,
         }
     }
@@ -133,6 +146,35 @@ pub struct AudioOutput {
     pub name: String,
     pub kind: OutputKind,
     pub wireless: bool,
+    /// Charge in percent, when the device reports it. Of two earbuds, the lower.
+    /// Often known only some seconds after the device connects.
+    pub battery: Option<u8>,
+}
+
+/// A calendar event with a start time. Never an all-day one, nor one that the
+/// person declined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meeting {
+    /// Changes when it is another event or another occurrence.
+    pub id: String,
+    pub title: String,
+    /// Unix epoch milliseconds.
+    pub starts_at_ms: u64,
+    pub ends_at_ms: u64,
+    /// The `https` address of a video call, when the event has one.
+    pub link: Option<String>,
+}
+
+/// How long after its start a meeting can still be the next one.
+pub const MEETING_LATE_MS: u64 = 5 * 60_000;
+
+/// A newer version of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// Without the "v", such as "1.2.0".
+    pub version: String,
+    /// The page to download it from.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -155,6 +197,11 @@ pub enum PlatformEvent {
     Output(Option<AudioOutput>),
     /// Whether any app is using the microphone or the camera.
     Privacy(Privacy),
+    /// The next meeting to start within a day. One that began less than
+    /// [`MEETING_LATE_MS`] ago still counts, unless it is over.
+    Meeting(Option<Meeting>),
+    /// `None` when this is the newest version, or nobody asked.
+    Update(Option<Release>),
 }
 
 /// Sends commands to whichever player is currently active.

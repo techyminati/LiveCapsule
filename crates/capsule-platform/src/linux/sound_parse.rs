@@ -311,6 +311,7 @@ pub fn output(sinks: &[Sink], default: &str) -> (Option<Volume>, Option<AudioOut
         name: sink.label(kind),
         kind,
         wireless: sink.wireless(),
+        battery: None,
     };
     (volume, Some(device))
 }
@@ -399,6 +400,7 @@ Sink #3
             name: name.into(),
             kind,
             wireless,
+            battery: None,
         }
     }
 

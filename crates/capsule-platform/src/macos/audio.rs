@@ -319,6 +319,7 @@ fn output(device: u32) -> Option<AudioOutput> {
         name,
         kind,
         wireless,
+        battery: None,
     })
 }
 

@@ -150,6 +150,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
                     name: name.into(),
                     kind,
                     wireless,
+                    battery: None,
                 })
             };
             view.set_output(

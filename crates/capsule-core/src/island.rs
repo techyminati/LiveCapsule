@@ -4,6 +4,7 @@
 
 //! The contract between a native window and what is drawn inside it.
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -87,6 +88,25 @@ pub enum NextFrame {
     Idle,
 }
 
+/// Which display the island is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Display {
+    /// The primary display, or the one with the menu bar.
+    #[default]
+    Main,
+    /// Whichever display the pointer is on.
+    Pointer,
+}
+
+/// What the window needs to know about the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Placement {
+    pub display: Display,
+    /// Whether to look for fullscreen apps and call [`Island::set_covered`].
+    pub watch_fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
     Continue,
@@ -105,6 +125,15 @@ pub trait Island {
     /// Tells the island about the display it is on, before the first draw and
     /// after each display change. The window's top edge is the screen's.
     fn set_notch(&mut self, _notch: Option<Notch>, _now: Instant) {}
+    /// Asked before the first draw and again after each `wake`. The window moves
+    /// at once when the answer changes, but never while the button is down.
+    fn placement(&self) -> Placement {
+        Placement::default()
+    }
+    /// Tells the island that a fullscreen app now covers its display, or no
+    /// longer does. The island hides itself; the window only reports. Sent on
+    /// change, only while [`Placement::watch_fullscreen`] is on.
+    fn set_covered(&mut self, _covered: bool, _now: Instant) {}
     /// Overwrites every pixel, transparent ones included.
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant);
     fn next_frame(&self, now: Instant) -> NextFrame;

@@ -115,6 +115,11 @@ mod tests {
         let settings = Settings {
             show_island: false,
             hide_when_idle: true,
+            hide_in_fullscreen: false,
+            display: capsule_core::Display::Pointer,
+            show_song_titles: false,
+            show_meetings: true,
+            check_for_updates: true,
             show_lens: false,
         };
         save_to(&path, &settings).expect("save");

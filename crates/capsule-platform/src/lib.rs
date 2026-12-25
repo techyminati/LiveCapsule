@@ -34,7 +34,12 @@ mod os;
 #[path = "windows/convert.rs"]
 mod windows_convert;
 
-/// Starts every backend for this platform.
+pub mod calendar;
+mod switch;
+pub mod updates;
+pub use switch::Switch;
+
+/// Starts every backend for this platform that needs no permission.
 pub fn spawn(events: Sender<PlatformEvent>) -> Arc<dyn MediaController> {
     os::power::spawn(events.clone());
     os::audio::spawn(events.clone());

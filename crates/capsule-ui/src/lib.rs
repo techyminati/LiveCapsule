@@ -990,6 +990,7 @@ mod tests {
                 name: "A very long name for a pair of headphones".into(),
                 kind,
                 wireless: true,
+                battery: None,
             })
         };
         view.set_output(output(OutputKind::Other), now);

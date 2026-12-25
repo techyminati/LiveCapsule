@@ -230,6 +230,7 @@ fn describe(properties: &IPropertyStore) -> AudioOutput {
         name,
         kind,
         wireless: is_bluetooth(&bus),
+        battery: None,
     }
 }
 
