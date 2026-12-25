@@ -10,7 +10,7 @@ LiveCapsule is one native Rust binary. It has no webview, no JavaScript, and no 
 
 ```text
 capsule-core      types and traits everyone agrees on: NowPlaying, Island, Canvas
-capsule-platform  media sessions and battery       one module per OS
+capsule-platform  media, battery, calendar, updates  one module per OS
 capsule-window    the transparent overlay window   one module per window system
 capsule-shell     tray menu, settings, open at login, single instance
 capsule-mediaremote  the macOS now-playing session, also built as a loadable library
@@ -36,6 +36,26 @@ GNOME on Wayland has no layer-shell, so the X11 backend runs through XWayland th
 
 The window is a fixed 420 x 240 transparent rectangle. Only the shape inside it animates, because
 resizing a native window every frame tears. Clicks outside `Island::hit_region` pass through.
+
+## Fullscreen apps and displays
+
+`Island::placement` tells the window which display to use and whether to look out for fullscreen apps. The
+window only reports what it sees through `Island::set_covered`. The island decides whether to hide.
+
+| | Fullscreen apps | Display with the pointer |
+| --- | --- | --- |
+| Windows | Foreground and location events | Looked up twice a second |
+| macOS | Window list, on space and app changes | Followed with the pointer |
+| X11 | Active window and its state | Looked up twice a second |
+| wlroots (Sway, Hyprland) | Foreign toplevel protocol | Display of the focused window |
+| KDE on Wayland | The compositor puts them above the island | Chosen by the compositor |
+| GNOME on Wayland | X11 apps only | Only while over X11 apps |
+
+## Going online
+
+Album covers, calendar links, and the update check use the system's `curl`, over `https` only. The calendar
+and the update check start switched off. The update check reads where GitHub's "latest release" page leads.
+Links found in calendar events open only if they are `https` and on a list of known video call services.
 
 ## Idle cost
 

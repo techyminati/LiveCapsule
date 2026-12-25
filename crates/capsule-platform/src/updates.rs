@@ -6,9 +6,9 @@
 //! release" page leads, which is the page of the newest tag, and sends nothing
 //! about this computer.
 
-use crate::Switch;
+use crate::{curl, Switch};
 use capsule_core::{PlatformEvent, Release};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -62,9 +62,8 @@ fn run(events: &Sender<PlatformEvent>, switched: &Receiver<bool>, current: &str)
 
 /// Where the page of the latest release leads.
 fn latest() -> Result<String, String> {
-    let output = curl()
-        .args(["--silent", "--show-error", "--head"])
-        .args(["--proto", "=https", "--max-time", "20"])
+    let output = curl::command()
+        .args(["--show-error", "--head"])
         .args(["--output", if cfg!(windows) { "NUL" } else { "/dev/null" }])
         .args(["--write-out", "%{redirect_url}"])
         .arg(format!("{RELEASES}/latest"))
@@ -76,22 +75,6 @@ fn latest() -> Result<String, String> {
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
     }
-}
-
-#[cfg(not(windows))]
-fn curl() -> Command {
-    Command::new("curl")
-}
-
-/// The one that comes with Windows, without a console window.
-#[cfg(windows)]
-fn curl() -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let mut command = Command::new(std::path::Path::new(&root).join("System32\\curl.exe"));
-    command.creation_flags(CREATE_NO_WINDOW);
-    command
 }
 
 /// The release behind `page`, if it is newer than `current`. Only plain tags

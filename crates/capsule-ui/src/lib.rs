@@ -415,8 +415,8 @@ impl IslandView {
             return NextFrame::Now;
         }
         if self.off() {
-            // A hidden timer still has to finish.
-            return match self.model.timer_deadline() {
+            // A hidden timer still has to finish, and a meeting to come near.
+            return match self.model.next_deadline(now) {
                 Some(end) if end <= now => NextFrame::Now,
                 Some(end) => NextFrame::At(end),
                 None => NextFrame::Idle,
@@ -463,9 +463,11 @@ impl IslandView {
         }
     }
 
-    /// Hidden whatever happens.
+    /// Hidden whatever happens. Only a timer that ends still shows over a
+    /// fullscreen app, because someone asked to be told.
     fn off(&self) -> bool {
-        !self.settings.show_island || self.covered && self.settings.hide_in_fullscreen
+        let done = self.model.presentation() == Presentation::Alert(Alert::TimerDone);
+        !self.settings.show_island || self.covered && self.settings.hide_in_fullscreen && !done
     }
 
     pub fn hit_region(&self) -> Rect {
@@ -1397,6 +1399,23 @@ mod tests {
         assert!(!shown(&view));
         view.set_covered(false, now);
         assert!(shown(&view));
+    }
+
+    #[test]
+    fn a_timer_that_ends_shows_over_a_fullscreen_app() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_covered(true, now);
+        view.start_timer(Duration::from_secs(60), now);
+        let end = now + Duration::from_secs(60);
+        let now = run(&mut view, now, 2000);
+        assert!(!shown(&view));
+        // It sleeps until then, and does not count down unseen.
+        assert_eq!(view.next_frame(now), NextFrame::At(end));
+        let now = run(&mut view, now, 59_000);
+        assert!(shown(&view));
+        run(&mut view, now, 8000);
+        assert!(!shown(&view));
     }
 
     #[test]

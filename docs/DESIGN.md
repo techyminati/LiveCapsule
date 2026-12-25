@@ -30,6 +30,12 @@ Off by default. When it is on, the idle pill shrinks away completely and stops t
 back for music, alerts, timers, and the microphone or camera dot. Paused music stays for 10 seconds, counted
 from when the pointer leaves, so that it can be resumed.
 
+## Hide in Fullscreen
+
+On by default. While another app is fullscreen on the island's display, the island shrinks away as above,
+whatever is going on. Only "Timer Done" still shows, because someone asked to be told. Maximized windows do
+not count.
+
 ## Displays with a camera housing
 
 | Mac | Island |
@@ -76,10 +82,28 @@ Coordinates are from the card's top-left corner.
 A faint 7 px radial dot, `#1b2440` center fading to black, as in the photos. Purely decorative:
 it is hidden from assistive technology and can be turned off from the tray menu.
 
+## Song titles
+
+When another song starts, the compact pill widens for 3 s: title in white 12.5 px / 600, artist in `#8e8e93`,
+between the artwork and the waveform. It is as wide as the text needs, up to 300, and long text fades out.
+Beside a housing the title is on the left and the artist on the right. What was playing when the app started
+is not news, and neither is a song that starts paused.
+
+## Meetings
+
+Only when the person has turned them on.
+
+- **Alert**: 6 s, ten minutes before the start and again at the start. A calendar glyph in `#0a84ff`, the title,
+  and "in 10 min" or "Now".
+- **Compact**: when there is no music and no timer, the glyph on the left and "8m" or "Now" on the right,
+  until five minutes after the start.
+- **Card**: 309 x 84, with the title, when it starts, and a green Join button (`#30d158`, black text) if the event
+  has a link to a known video call service. Joining puts the meeting away.
+
 ## Priorities
 
 One presentation at a time, as on iPhone. An expanded card stays until it is dismissed. Otherwise a brief
-alert wins, then ongoing activities: music, then a timer. When music and a timer run together, the
+alert wins, then ongoing activities: music, then a timer, then a meeting. When music and a timer run together, the
 timer moves into a separate circle beside the pill (the minimal presentation).
 
 ## Sound, privacy, and timers
@@ -88,7 +112,8 @@ timer moves into a separate circle beside the pill (the minimal presentation).
   the level, a slash when muted) and a 90 x 5.5 level bar on the right, white on `rgba(255,255,255,.12)`,
   gray while muted. The bar follows the value with a short spring, not in jumps. The first reading never alerts.
 - **Output connected**: when the output changes to headphones or a wireless device, for 2.6 s: a headphones or
-  speaker glyph, the device name (fades out if long), and "Connected" in `#8e8e93`. Going back to the built-in
+  speaker glyph, the device name (fades out if long), and "Connected" in `#8e8e93`, or the battery if the
+  device reports one, red at 20% and below. A reading that comes late joins the alert. Going back to the built-in
   speakers shows nothing. The pill widens up to 250 for the name; beside a housing a name that does not fit is
   left out. Volume alerts wait 800 ms after a change of output, because the new device brings its own level.
 - **Unplugged**: "On Battery" with the percentage in white, 2.2 s. **Fully charged**: once, on reaching 100%
@@ -110,6 +135,8 @@ timer moves into a separate circle beside the pill (the minimal presentation).
 - **Charging**: when power is connected, idle or compact widens to 190 x 30 for 2.6 s. "Charging" in
   12.5 px / 600 white on the left, percentage and a battery glyph in `#30d158` on the right.
 - **Low battery**: at 20% and 10%, unplugged: the same shape, "Low Battery", `#ff453a`.
+- **New version**: once for each version, "New Version" and its number in `#0a84ff` for 6 s. Clicking it opens
+  the release's page.
 - **Nothing playing**: clicking the idle pill gives a small squish and widens to 150 x 30 with
   "Not Playing" for 1.6 s.
 

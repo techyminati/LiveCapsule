@@ -62,13 +62,13 @@ Architecture: $arch
 Maintainer: LiveCapsule contributors
 Installed-Size: $installed_size
 Depends: libc6
-Recommends: curl, upower, pulseaudio-utils, pipewire-bin
+Recommends: curl, upower, pulseaudio-utils, pipewire-bin, xdg-utils
 Section: utils
 Priority: optional
 Description: A dynamic island for laptops
  LiveCapsule shows a floating capsule at the top of the screen with the
  current media and battery state. It reads media over MPRIS and battery
- state over UPower, and uses curl to fetch album art when it is installed.
+ state over UPower, and uses curl for album art, calendars, and updates.
  With pactl it follows volume, the output device, and the microphone, and
  with pw-dump cameras used through PipeWire.
  The Inter font is licensed under the SIL Open Font License 1.1, see

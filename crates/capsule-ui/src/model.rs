@@ -312,11 +312,6 @@ impl Model {
         }
     }
 
-    /// When a running timer ends.
-    pub fn timer_deadline(&self) -> Option<Instant> {
-        self.timer.and_then(|t| self.timer_end(t))
-    }
-
     pub fn start_timer(&mut self, length: Duration, now: Instant) {
         let length = length.min(LONGEST);
         self.timer = Some(Timer {

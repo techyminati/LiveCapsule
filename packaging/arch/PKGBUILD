@@ -15,10 +15,11 @@ arch=('x86_64' 'aarch64')
 license=('LicenseRef-CipherOS-2.0' 'OFL-1.1')
 depends=('glibc')
 makedepends=('cargo')
-optdepends=('curl: album art in the island'
+optdepends=('curl: album art, calendar links, and the update check'
             'upower: battery status'
             'libpulse: volume, output device, and microphone status'
-            'pipewire: camera status for apps that use PipeWire')
+            'pipewire: camera status for apps that use PipeWire'
+            'xdg-utils: opening links')
 options=('!lto')
 source=()
 

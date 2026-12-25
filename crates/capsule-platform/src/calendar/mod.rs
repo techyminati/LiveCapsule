@@ -48,11 +48,8 @@ pub fn spawn(events: Sender<PlatformEvent>) -> Switch {
     switch
 }
 
-/// Where the calendar links are kept, for the app to show or open.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn link_file() -> Option<std::path::PathBuf> {
-    feed::link_file()
-}
+pub use feed::{has_link, prepare_link_file};
 
 fn start(name: &str, work: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(work) {

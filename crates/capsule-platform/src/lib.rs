@@ -12,6 +12,7 @@ use capsule_core::{MediaController, PlatformEvent};
 use std::sync::{mpsc::Sender, Arc};
 
 mod battery;
+mod curl;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "linux/parse.rs"]

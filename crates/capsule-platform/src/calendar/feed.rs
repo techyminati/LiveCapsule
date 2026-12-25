@@ -23,29 +23,29 @@ const REFRESH_MS: u64 = 10 * 60_000;
 const RETRY_MS: u64 = 60_000;
 const EXPAND_MS: u64 = 5 * 60_000;
 
-/// `-q` comes first so that no `.curlrc` can turn on tracing, which would
-/// record the link.
+/// The link itself follows on the standard input.
 const CURL_ARGS: &[&str] = &[
-    "-q",
-    "--fail",
-    "--silent",
     "--location",
-    "--globoff",
-    "--proto",
-    "=https",
-    "--proto-redir",
-    "=https",
     "--max-redirs",
     "5",
-    "--max-time",
-    "20",
     "--max-filesize",
     "10M",
-    "--user-agent",
-    "LiveCapsule",
     "--config",
     "-",
 ];
+
+#[cfg(any(windows, target_os = "linux"))]
+const TEMPLATE: &str = "\
+# LiveCapsule reads your next meeting from the calendar links in this file.
+#
+# Paste the private link of your calendar below, one per line, and save.
+# Google Calendar calls it \"Secret address in iCal format\". In Outlook,
+# publish the calendar and copy its ICS link.
+#
+# Anyone who has such a link can read your calendar, so keep this file to
+# yourself.
+
+";
 
 /// The links in `calendar.txt`, and the numbers of the lines that are not one.
 fn parse_links(text: &str) -> (Vec<String>, Vec<usize>) {
@@ -119,20 +119,9 @@ fn download(mut curl: Command, url: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-#[cfg(windows)]
-fn curl(url: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // The full path, so that no other curl.exe can be given the link.
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
-    let mut command = Command::new(PathBuf::from(root).join("System32").join("curl.exe"));
-    command.creation_flags(CREATE_NO_WINDOW);
-    download(command, url)
-}
-
-#[cfg(not(windows))]
-fn curl(url: &str) -> Result<String, String> {
-    download(Command::new("curl"), url)
+#[cfg(any(windows, target_os = "linux"))]
+fn fetch(url: &str) -> Result<String, String> {
+    download(crate::curl::command(), url)
 }
 
 /// The same folder as the settings file.
@@ -151,6 +140,37 @@ pub fn link_file() -> Option<PathBuf> {
         .or_else(|| folder("HOME").map(|home| home.join(".config")))?
         .join("livecapsule");
     Some(dir.join(FILE))
+}
+
+/// Whether there is a link to read.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn has_link() -> bool {
+    link_file().is_some_and(|path| !read_links(&path).is_empty())
+}
+
+/// The file to edit, made with an explanation inside if it is not there yet.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn prepare_link_file() -> Result<PathBuf, String> {
+    let path = link_file().ok_or("there is no settings folder")?;
+    create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn create(path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Only its owner may read it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(mut file) => file.write_all(TEMPLATE.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 struct Feed {
@@ -173,7 +193,7 @@ pub struct Feeds {
 impl Feeds {
     #[cfg(any(windows, target_os = "linux"))]
     pub fn system() -> Self {
-        Self::new(link_file(), curl)
+        Self::new(link_file(), fetch)
     }
 
     fn new(path: Option<PathBuf>, fetch: fn(&str) -> Result<String, String>) -> Self {
@@ -329,7 +349,6 @@ mod tests {
             Some("url = \"https://example.com/a\\\"b\\\\c?d=1&e=#f\"\n")
         );
         assert_eq!(curl_config("https://example.com/\noutput = x"), None);
-        assert_eq!(CURL_ARGS.first(), Some(&"-q"));
     }
 
     static FETCHES: AtomicUsize = AtomicUsize::new(0);

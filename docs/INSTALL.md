@@ -46,6 +46,10 @@ Windows 10 version 1809 or later.
 LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the island and its
 tray menu. Timers start from the tray menu, under Start Timer. The minimum version is macOS 10.15.
 
+Show Meetings needs access to your calendars. macOS asks the first time you turn it on. If you said no,
+change it in System Settings, Privacy & Security, Calendars. macOS may ask again after an update, because
+the app is ad-hoc signed.
+
 ## Linux, Debian and Ubuntu
 
 ```sh
@@ -53,8 +57,9 @@ sudo apt install ./livecapsule_VERSION_amd64.deb
 ```
 
 Use `arm64` in the name on arm64 machines. The package depends on `libc6` and recommends `curl`
-(album art), `upower` (battery), `pulseaudio-utils` (volume, output device, and microphone), and
-`pipewire-bin` (cameras used through PipeWire). `apt` installs the recommended packages unless you pass
+(album art, calendar links, and the update check), `upower` (battery), `pulseaudio-utils` (volume, output
+device, and microphone), `pipewire-bin` (cameras used through PipeWire), and `xdg-utils` (opening links).
+`apt` installs the recommended packages unless you pass
 `--no-install-recommends`.
 
 The package installs:
@@ -91,6 +96,20 @@ makepkg -si
 `packaging/arch/src` and `packaging/arch/pkg`, and the build uses the repository's `target`
 directory. Remove those directories when you are done.
 The package supports `x86_64` and `aarch64`. CI builds the `x86_64` package.
+
+## Calendar links on Windows and Linux
+
+Turn on Show Meetings in the tray menu, under Options. If there is no link yet, `calendar.txt` opens in your
+text editor. Set Calendar Link opens it again later. Put one private `https` or `webcal` link on each line and
+save. The app notices the change within a minute, and reads the calendars again every ten minutes.
+
+| System | File |
+| --- | --- |
+| Windows | `%APPDATA%\LiveCapsule\calendar.txt` |
+| Linux | `~/.config/livecapsule/calendar.txt` |
+
+Anyone who has such a link can read your calendar, so keep the file to yourself. On Linux only your own
+account can read it.
 
 ## Licenses
 

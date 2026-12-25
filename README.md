@@ -28,10 +28,13 @@ These come from the real app running on each system, cropped to the top of the s
 ## What it shows
 
 - The song you're playing, with its cover, progress, and play, pause and skip buttons. You can drag the
-  progress bar. Any player that shows up in your system's own media controls will work.
+  progress bar. Any player that shows up in your system's own media controls will work. When the song
+  changes, the pill shows the title and artist for a few seconds.
 - Your battery when you plug in, unplug, run low or finish charging.
 - The volume while you change it.
-- Headphones and speakers when they connect.
+- Headphones and speakers when they connect, with their battery if they report one.
+- Your next meeting, from ten minutes before it starts, with a Join button if it has a video call. You have
+  to turn this one on first, see below.
 - An orange dot when something is using the mic, and a green one for the camera.
 - Timers, which you start from the tray menu. If music is playing too, the timer gets its own little
   circle next to the pill.
@@ -39,8 +42,23 @@ These come from the real app running on each system, cropped to the top of the s
 On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
 it floats just under the top edge of the screen.
 
-Don't want it there all the time? Turn on Hide When Idle in the tray menu. The pill then only shows up when
-something is playing or going on, and disappears again after. It's off by default.
+## Options
+
+They're all in the tray menu, under Options.
+
+- **Hide When Idle**: the pill only shows up when something is playing or going on, and disappears again
+  after. Off by default.
+- **Hide in Fullscreen**: the pill gets out of the way of fullscreen videos, games and slides. The one
+  exception is a timer you set, which still tells you when it's done. On by default.
+- **Show Song Titles**: the title and artist when the song changes. On by default.
+- **Show Meetings**: reads your calendar. Off by default. On a Mac, the system asks for your permission.
+  On Windows and Linux, a text file opens where you paste your calendar's private link. Google Calendar
+  calls it "Secret address in iCal format". Outlook gives you an ICS link when you publish a calendar.
+- **Check for Updates**: asks GitHub once a day if there's a newer version, and tells you if there is. It
+  never installs anything by itself. Off by default.
+
+If you have more than one screen, Show On lets you keep the pill on the main one or have it follow your
+pointer.
 
 ## Get it
 
@@ -90,12 +108,20 @@ a draft on the Releases page for you to publish.
 ## Good to know
 
 - The version you're running is at the bottom of the tray menu, or run `livecapsule --version`.
-- On Linux, a few things lean on tools you probably already have: `curl` for album covers, UPower for
-  the battery, and `pactl` for volume and the mic.
+- On Linux, a few things lean on tools you probably already have: `curl` for album covers, calendar links
+  and updates, UPower for the battery, and `pactl` for volume and the mic.
+- The app only goes online for album covers, your calendar links and the update check. The last two stay off
+  until you turn them on.
+- Your calendar link is as good as a password for your calendar. It stays on your computer, in
+  `calendar.txt` next to the app's settings.
 - GNOME on Wayland doesn't let apps pin themselves to the top of the screen, so there LiveCapsule runs
   through XWayland.
 - Timers pause while your laptop sleeps, so they end late by that much.
-- On X11 the pill stays on top of fullscreen apps. You can hide it from the tray menu.
+- On GNOME with Wayland, the pill can't see native Wayland apps, so it stays on top when those go
+  fullscreen, and it may not follow your pointer to another screen. You can hide it from the tray menu.
+- On KDE with Wayland, a panel at the top of the screen may cover the pill. If it does, turn off Hide in
+  Fullscreen. Sway and Hyprland don't share where your pointer is, so there the pill follows the window
+  you're using.
 
 ## Where the idea came from
 

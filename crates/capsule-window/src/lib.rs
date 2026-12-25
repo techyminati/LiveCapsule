@@ -3,7 +3,7 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 //! A transparent, always-on-top, click-through window at the top center of the
-//! primary display. One backend per window system, all with the same `run`.
+//! chosen display. One backend per window system, all with the same `run`.
 
 use capsule_core::BuildIsland;
 
