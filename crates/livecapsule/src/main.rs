@@ -8,11 +8,12 @@
 //! Connects the platform backends, the tray menu, and the island.
 
 use capsule_core::*;
+use capsule_platform::{calendar, updates, Switch};
 use capsule_shell::{
-    autostart, instance, motion, settings,
+    autostart, instance, motion, open, settings,
     tray::{Tray, TrayAction, TrayState},
 };
-use capsule_ui::IslandView;
+use capsule_ui::{Action, IslandView};
 use std::process::ExitCode;
 use std::sync::{
     mpsc::{channel, Receiver, Sender},
@@ -29,7 +30,11 @@ struct App {
     view: IslandView,
     messages: Receiver<Message>,
     commands: Sender<MediaCommand>,
+    calendar: Switch,
+    updates: Switch,
     settings: Settings,
+    /// The page of a newer version, once one is known.
+    release: Option<String>,
     tray: Option<Tray>,
     tray_state: TrayState,
 }
@@ -39,6 +44,8 @@ impl App {
         let (sender, messages) = channel();
 
         let (events, platform_events) = channel();
+        let calendar = calendar::spawn(events.clone());
+        let updates = updates::spawn(events.clone(), env!("CARGO_PKG_VERSION"));
         let controller = capsule_platform::spawn(events);
         let forward = sender.clone();
         let wake = waker.clone();
@@ -63,10 +70,10 @@ impl App {
         });
 
         let settings = settings::load();
+        calendar.set(settings.show_meetings);
+        updates.set(settings.check_for_updates);
         let tray_state = TrayState {
-            show_island: settings.show_island,
-            hide_when_idle: settings.hide_when_idle,
-            show_lens: settings.show_lens,
+            settings,
             open_at_login: autostart::is_enabled(),
             ..TrayState::default()
         };
@@ -83,7 +90,10 @@ impl App {
             view: IslandView::new(settings, motion::reduced(), Instant::now()),
             messages,
             commands,
+            calendar,
+            updates,
             settings,
+            release: None,
             tray,
             tray_state,
         })
@@ -91,6 +101,18 @@ impl App {
 
     fn send(&self, command: MediaCommand) {
         let _ = self.commands.send(command);
+    }
+
+    fn act(&self, action: Option<Action>) {
+        match action {
+            Some(Action::Media(command)) => self.send(command),
+            Some(Action::Open(address)) => {
+                if let Err(error) = open::url(&address) {
+                    log::warn!("could not open a page: {error}");
+                }
+            }
+            None => {}
+        }
     }
 
     fn platform(&mut self, event: PlatformEvent, now: Instant) {
@@ -106,6 +128,11 @@ impl App {
             PlatformEvent::Volume(volume) => self.view.set_volume(volume, now),
             PlatformEvent::Output(output) => self.view.set_output(output, now),
             PlatformEvent::Privacy(privacy) => self.view.set_privacy(privacy, now),
+            PlatformEvent::Meeting(meeting) => self.view.set_meeting(meeting, now),
+            PlatformEvent::Update(release) => {
+                self.release = release.as_ref().map(|r| r.url.clone());
+                self.view.set_release(release, now);
+            }
         }
     }
 
@@ -119,17 +146,34 @@ impl App {
                 self.view.start_timer(length, now);
             }
             TrayAction::CancelTimer => self.view.cancel_timer(now),
-            TrayAction::ToggleIsland => {
-                self.settings.show_island = !self.settings.show_island;
-                self.settings_changed(now);
+            TrayAction::JoinMeeting => {
+                let link = self.view.join_meeting(now);
+                self.act(link.map(Action::Open));
             }
+            TrayAction::GetUpdate => self.act(self.release.clone().map(Action::Open)),
+            TrayAction::SetCalendarLink => set_calendar_link(),
+            TrayAction::ToggleIsland => self.change(now, |s| s.show_island = !s.show_island),
+            TrayAction::ShowOn(display) => self.change(now, |s| s.display = display),
             TrayAction::ToggleHideWhenIdle => {
-                self.settings.hide_when_idle = !self.settings.hide_when_idle;
-                self.settings_changed(now);
+                self.change(now, |s| s.hide_when_idle = !s.hide_when_idle);
             }
-            TrayAction::ToggleLens => {
-                self.settings.show_lens = !self.settings.show_lens;
-                self.settings_changed(now);
+            TrayAction::ToggleHideInFullscreen => {
+                self.change(now, |s| s.hide_in_fullscreen = !s.hide_in_fullscreen);
+            }
+            TrayAction::ToggleSongTitles => {
+                self.change(now, |s| s.show_song_titles = !s.show_song_titles);
+            }
+            TrayAction::ToggleLens => self.change(now, |s| s.show_lens = !s.show_lens),
+            TrayAction::ToggleMeetings => {
+                self.change(now, |s| s.show_meetings = !s.show_meetings);
+                self.calendar.set(self.settings.show_meetings);
+                if self.settings.show_meetings {
+                    ask_for_calendar_link();
+                }
+            }
+            TrayAction::ToggleUpdates => {
+                self.change(now, |s| s.check_for_updates = !s.check_for_updates);
+                self.updates.set(self.settings.check_for_updates);
             }
             TrayAction::ToggleOpenAtLogin => {
                 if let Err(error) = autostart::set_enabled(!self.tray_state.open_at_login) {
@@ -144,15 +188,16 @@ impl App {
 
     fn update_tray(&mut self) {
         self.tray_state.has_timer = self.view.has_timer();
+        self.tray_state.can_join = self.view.can_join();
+        self.tray_state.has_update = self.release.is_some();
         if let Some(tray) = &mut self.tray {
             tray.update(self.tray_state);
         }
     }
 
-    fn settings_changed(&mut self, now: Instant) {
-        self.tray_state.show_island = self.settings.show_island;
-        self.tray_state.hide_when_idle = self.settings.hide_when_idle;
-        self.tray_state.show_lens = self.settings.show_lens;
+    fn change(&mut self, now: Instant, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.tray_state.settings = self.settings;
         self.view.set_settings(self.settings, now);
         if let Err(error) = settings::save(&self.settings) {
             log::warn!("could not save settings: {error}");
@@ -162,6 +207,7 @@ impl App {
 
 impl Island for App {
     fn wake(&mut self, now: Instant) -> Flow {
+        self.view.set_clock(now, now_ms());
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::Platform(event) => self.platform(event, now),
@@ -177,10 +223,10 @@ impl Island for App {
     }
 
     fn pointer(&mut self, event: PointerEvent, now: Instant) {
-        if let Some(command) = self.view.pointer(event, now) {
-            self.send(command);
-        }
-        // The card can pause and cancel a timer.
+        self.view.set_clock(now, now_ms());
+        let action = self.view.pointer(event, now);
+        self.act(action);
+        // The card can pause and cancel a timer, and join a meeting.
         self.update_tray();
     }
 
@@ -188,10 +234,25 @@ impl Island for App {
         self.view.set_notch(notch, now);
     }
 
+    fn placement(&self) -> Placement {
+        Placement {
+            display: self.settings.display,
+            watch_fullscreen: self.settings.hide_in_fullscreen,
+        }
+    }
+
+    fn set_covered(&mut self, covered: bool, now: Instant) {
+        self.view.set_clock(now, now_ms());
+        self.view.set_covered(covered, now);
+    }
+
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
+        self.view.set_clock(now, now_ms());
         self.view.draw(canvas, now);
-        // A timer can also end by itself.
-        if self.tray_state.has_timer != self.view.has_timer() {
+        // A timer can also end by itself, and a meeting come near.
+        if self.tray_state.has_timer != self.view.has_timer()
+            || self.tray_state.can_join != self.view.can_join()
+        {
             self.update_tray();
         }
     }
@@ -204,6 +265,29 @@ impl Island for App {
         self.view.hit_region()
     }
 }
+
+/// Windows and Linux read calendars through a private link in a text file.
+/// Without one, switching meetings on would do nothing.
+#[cfg(not(target_os = "macos"))]
+fn ask_for_calendar_link() {
+    if !calendar::has_link() {
+        set_calendar_link();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ask_for_calendar_link() {}
+
+#[cfg(not(target_os = "macos"))]
+fn set_calendar_link() {
+    match calendar::prepare_link_file().and_then(|file| open::text(&file)) {
+        Ok(()) => {}
+        Err(error) => log::warn!("could not open the calendar link file: {error}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_calendar_link() {}
 
 fn main() -> ExitCode {
     if std::env::args()
