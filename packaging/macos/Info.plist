@@ -29,6 +29,10 @@
 	<string>1.1.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>10.15</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>LiveCapsule shows your next meeting in the island. Nothing leaves your Mac.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>LiveCapsule shows your next meeting in the island. Nothing leaves your Mac.</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
