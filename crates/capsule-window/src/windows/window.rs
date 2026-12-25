@@ -215,7 +215,8 @@ fn handle(
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => shared.relayout.set(true),
         WM_DPICHANGED => {
-            // The size follows the primary monitor, not the suggested rectangle.
+            // Size and position follow the chosen monitor, not the suggested
+            // rectangle.
             shared.relayout.set(true);
             return Some(LRESULT(0));
         }

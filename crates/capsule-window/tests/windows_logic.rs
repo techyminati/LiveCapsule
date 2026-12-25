@@ -118,3 +118,138 @@ fn lost_capture_releases_and_a_shrinking_region_leaves() {
     tracker.resync((150.0, 20.0), Rect::default(), &mut |e| left.push(e));
     assert_eq!(left, [PointerEvent::Left]);
 }
+
+const MONITOR: Edges = Edges {
+    left: 0,
+    top: 0,
+    right: 1920,
+    bottom: 1080,
+};
+const FRAMED: u32 = WS_CAPTION | WS_THICKFRAME;
+
+/// A borderless window that fills the monitor.
+fn fullscreen() -> Candidate {
+    Candidate {
+        class: "Chrome_WidgetWin_1".into(),
+        visible: true,
+        bounds: MONITOR,
+        on_monitor: true,
+        ..Candidate::default()
+    }
+}
+
+fn verdict(change: impl FnOnce(&mut Candidate)) -> Verdict {
+    let mut window = fullscreen();
+    change(&mut window);
+    judge(&window, MONITOR)
+}
+
+#[test]
+fn borderless_windows_that_fill_the_monitor_cover_it() {
+    // Browser video and F11, borderless games.
+    assert_eq!(verdict(|_| {}), Verdict::Covers);
+    // A browser that was maximized before it went fullscreen.
+    assert_eq!(verdict(|w| w.maximized = true), Verdict::Covers);
+    assert_eq!(verdict(|w| w.class = "screenClass".into()), Verdict::Covers);
+    // Not zoomed, so a leftover frame style does not matter.
+    assert_eq!(verdict(|w| w.style = FRAMED), Verdict::Covers);
+}
+
+#[test]
+fn exclusive_games_count_on_their_own_monitor_only() {
+    let small = Edges {
+        right: 800,
+        bottom: 600,
+        ..MONITOR
+    };
+    let exclusive = |on_monitor| {
+        verdict(|w| {
+            w.bounds = small;
+            w.exclusive = true;
+            w.on_monitor = on_monitor;
+        })
+    };
+    assert_eq!(exclusive(true), Verdict::Covers);
+    assert_eq!(exclusive(false), Verdict::Elsewhere);
+}
+
+#[test]
+fn maximized_and_ordinary_windows_do_not_cover() {
+    // With an auto-hidden taskbar the overhang covers the whole monitor.
+    let overhang = Edges {
+        left: -8,
+        top: -8,
+        right: 1928,
+        bottom: 1088,
+    };
+    for style in [FRAMED, WS_CAPTION, WS_THICKFRAME] {
+        let got = verdict(|w| {
+            w.bounds = overhang;
+            w.maximized = true;
+            w.style = style;
+        });
+        assert_eq!(got, Verdict::Uncovered, "{style:#x}");
+    }
+    // Above a taskbar, or one pixel short.
+    assert_eq!(verdict(|w| w.bounds.bottom = 1032), Verdict::Uncovered);
+    assert_eq!(verdict(|w| w.bounds.left = 1), Verdict::Uncovered);
+}
+
+#[test]
+fn the_shell_ourselves_and_unseen_windows_say_nothing() {
+    for class in [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Windows.UI.Core.CoreWindow",
+        "XamlExplorerHostIslandWindow",
+    ] {
+        let got = verdict(|w| w.class = class.into());
+        assert_eq!(got, Verdict::Elsewhere, "{class}");
+    }
+    assert_eq!(verdict(|w| w.own_process = true), Verdict::Elsewhere);
+    assert_eq!(verdict(|w| w.visible = false), Verdict::Elsewhere);
+    assert_eq!(verdict(|w| w.cloaked = true), Verdict::Elsewhere);
+    assert_eq!(verdict(|w| w.minimized = true), Verdict::Elsewhere);
+}
+
+#[test]
+fn only_the_island_monitor_counts() {
+    let second = Edges {
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+    };
+    let got = verdict(|w| {
+        w.bounds = second;
+        w.on_monitor = false;
+    });
+    assert_eq!(got, Verdict::Elsewhere);
+    // One window stretched over both monitors.
+    let got = verdict(|w| {
+        w.bounds.right = 3840;
+        w.on_monitor = false;
+    });
+    assert_eq!(got, Verdict::Covers);
+}
+
+#[test]
+fn a_background_fullscreen_window_is_remembered_while_it_lasts() {
+    let gone = |_| Verdict::Elsewhere;
+    let still = |_| Verdict::Covers;
+    assert_eq!(
+        covering_window(Some((1, Verdict::Covers)), None, gone),
+        Some(1)
+    );
+    // Working on a second monitor.
+    let other = Some((2, Verdict::Elsewhere));
+    assert_eq!(covering_window(other, Some(1), still), Some(1));
+    assert_eq!(covering_window(None, Some(1), still), Some(1));
+    // Minimized or closed.
+    assert_eq!(covering_window(other, Some(1), gone), None);
+    // Another window in front on the same monitor.
+    let front = Some((2, Verdict::Uncovered));
+    assert_eq!(covering_window(front, Some(1), still), None);
+    assert_eq!(covering_window(other, None, still), None);
+}

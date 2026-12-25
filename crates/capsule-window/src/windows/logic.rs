@@ -63,6 +63,112 @@ pub fn timer_due(wait: Duration) -> i64 {
     -ticks.max(1)
 }
 
+/// A rectangle in virtual screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Edges {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Edges {
+    fn covers(&self, other: Edges) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.right >= other.right
+            && self.bottom >= other.bottom
+    }
+}
+
+// Window styles, repeated here because this file is free of Win32.
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
+
+/// The desktop, the taskbars, the task switchers, and the Start, Search, and
+/// lock screen hosts. Several of them span a whole monitor.
+const SHELL_CLASSES: [&str; 10] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "ForegroundStaging",
+    "TaskSwitcherWnd",
+    "TaskSwitcherOverlayWnd",
+];
+
+/// What is known about a window that may be fullscreen.
+#[derive(Debug, Clone, Default)]
+pub struct Candidate {
+    pub class: String,
+    pub own_process: bool,
+    pub visible: bool,
+    /// Hidden by the compositor, for example on another virtual desktop.
+    pub cloaked: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub style: u32,
+    /// The visible frame.
+    pub bounds: Edges,
+    /// Most of the window is on the island's monitor.
+    pub on_monitor: bool,
+    /// The shell reports exclusive Direct3D fullscreen.
+    pub exclusive: bool,
+}
+
+/// What one window says about the island's monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is fullscreen there.
+    Covers,
+    /// It is in use there and is not fullscreen.
+    Uncovered,
+    /// Nothing: it is part of the shell, ours, unseen, or on another monitor.
+    Elsewhere,
+}
+
+pub fn judge(window: &Candidate, monitor: Edges) -> Verdict {
+    if window.own_process
+        || !window.visible
+        || window.cloaked
+        || window.minimized
+        || SHELL_CLASSES.contains(&window.class.as_str())
+    {
+        return Verdict::Elsewhere;
+    }
+    // A maximized window overhangs the monitor, and covers all of it when the
+    // taskbar hides itself. Fullscreen apps drop the frame instead.
+    let framed =
+        window.style & WS_CAPTION == WS_CAPTION || window.style & WS_THICKFRAME == WS_THICKFRAME;
+    let covers = window.bounds.covers(monitor) && !(window.maximized && framed);
+    if covers || (window.exclusive && window.on_monitor) {
+        Verdict::Covers
+    } else if window.on_monitor {
+        Verdict::Uncovered
+    } else {
+        Verdict::Elsewhere
+    }
+}
+
+/// The window that is fullscreen on the island's monitor, if any. A foreground
+/// window that says nothing about this monitor leaves the previous one in
+/// place for as long as it still covers, so that a video keeps the island away
+/// while someone works on a second monitor.
+pub fn covering_window<W: Copy>(
+    foreground: Option<(W, Verdict)>,
+    previous: Option<W>,
+    recheck: impl FnOnce(W) -> Verdict,
+) -> Option<W> {
+    match foreground {
+        Some((window, Verdict::Covers)) => Some(window),
+        Some((_, Verdict::Uncovered)) => None,
+        _ => previous.filter(|&window| recheck(window) == Verdict::Covers),
+    }
+}
+
 /// What the window procedure saw, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {

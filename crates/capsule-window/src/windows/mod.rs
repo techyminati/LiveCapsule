@@ -6,34 +6,32 @@
 //!
 //! Frames follow the compositor while something moves, a waitable timer covers
 //! timed waits, and an idle island blocks until a message arrives. The pointer
-//! is polled only while it rests on visible pixels outside the hit region.
+//! is polled only while it rests on visible pixels outside the hit region, or,
+//! slowly, while the island has to follow it between monitors.
 
+mod fullscreen;
 mod logic;
+mod screen;
 mod surface;
 mod window;
 
+use self::fullscreen::{Watcher, WINDOW_CHANGED};
 use self::logic::Tracker;
-use self::surface::Surface;
+use self::screen::Screen;
 use self::window::Window;
 use ::windows::core::PCWSTR;
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
 use ::windows::Win32::Graphics::Dwm::DwmFlush;
-use ::windows::Win32::Graphics::Gdi::{
-    GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY, VREFRESH,
-};
 use ::windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
     TIMER_ALL_ACCESS,
 };
 use ::windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use ::windows::Win32::UI::HiDpi::{
-    GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use ::windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
-use capsule_core::{BuildIsland, Canvas, Flow, Island, NextFrame, PointerEvent, Waker};
+use capsule_core::{BuildIsland, Display, Flow, Island, NextFrame, PointerEvent, Waker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -41,6 +39,9 @@ use std::time::{Duration, Instant};
 const WM_WAKE: u32 = WM_APP + 1;
 /// How often the pointer is checked while the window is transparent to input.
 const POINTER_POLL: Duration = Duration::from_millis(40);
+/// How often to look for what no event reports: the pointer reaching another
+/// monitor, and a fullscreen window in the background going away.
+const SLOW_POLL: Duration = Duration::from_millis(500);
 
 /// Set by the foreground hook, which has no user data pointer.
 static FOREGROUND_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -55,9 +56,16 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     }
     let window = Window::new()?;
     let timer = Timer::new();
-    let _hook = ForegroundHook::new();
+    // Reports when another application comes to the front, which is when
+    // another topmost window can cover the island.
+    let _hook = Hook::new(
+        EVENT_SYSTEM_FOREGROUND,
+        on_foreground,
+        (0, 0),
+        WINEVENT_SKIPOWNPROCESS,
+    );
     let target = Arc::new(Target::new(window.hwnd));
-    let mut screen = Screen::new()?;
+    let mut screen = Screen::new(Display::Main, None, false)?;
     screen.apply(&window);
     // Declared after `window`, so the island and its tray icon are dropped first.
     let _disarm = Disarm(target.clone());
@@ -79,6 +87,8 @@ fn event_loop(
     // Earliest moment of the next frame, in case the compositor does not block.
     let mut not_before = Instant::now();
     shared.region.set(island.hit_region());
+    let mut placement = island.placement();
+    let mut watcher = Watcher::default();
 
     loop {
         if !pump() || shared.close.get() {
@@ -89,6 +99,7 @@ fn event_loop(
                 return Ok(());
             }
             shared.region.set(island.hit_region());
+            placement = island.placement();
         }
         let inputs = std::mem::take(&mut *shared.inputs.borrow_mut());
         for input in inputs {
@@ -98,17 +109,23 @@ fn event_loop(
                 shared.region.set(island.hit_region());
             });
         }
-        if shared.relayout.replace(false) {
-            match Screen::new() {
-                Ok(new) => *screen = new,
-                Err(e) => log::warn!("keeping the old layout: {e}"),
-            }
-            screen.apply(window);
+        if shared.relayout.replace(false) || screen.misplaced(window, placement.display) {
+            screen.rebuild(window, placement.display);
             raise(window.hwnd);
+            watcher.invalidate();
             redraw = true;
         }
         if FOREGROUND_CHANGED.swap(false, Ordering::SeqCst) {
             raise(window.hwnd);
+            watcher.invalidate();
+        }
+        if WINDOW_CHANGED.swap(false, Ordering::SeqCst) {
+            watcher.invalidate();
+        }
+        let watch = placement.watch_fullscreen;
+        if let Some(covered) = watcher.update(watch, screen.monitor, screen.area) {
+            island.set_covered(covered, Instant::now());
+            shared.region.set(island.hit_region());
         }
 
         let now = Instant::now();
@@ -137,11 +154,13 @@ fn event_loop(
                 }
             }
         }
-        screen.sync_pointer(window, &mut tracker, island);
+        sync_pointer(screen, window, &mut tracker, island);
 
         if target.pending.load(Ordering::SeqCst)
             || !shared.inputs.borrow().is_empty()
             || shared.relayout.get()
+            || FOREGROUND_CHANGED.load(Ordering::SeqCst)
+            || WINDOW_CHANGED.load(Ordering::SeqCst)
         {
             continue;
         }
@@ -151,8 +170,14 @@ fn event_loop(
             NextFrame::At(at) => Some(at.max(not_before)),
             NextFrame::Idle => None,
         };
-        if shared.passes_through() {
-            let poll = now + POINTER_POLL;
+        let following = placement.display == Display::Pointer && screen::has_several_monitors();
+        let poll = if shared.passes_through() {
+            Some(POINTER_POLL)
+        } else {
+            (following || watcher.needs_poll()).then_some(SLOW_POLL)
+        };
+        if let Some(poll) = poll {
+            let poll = now + poll;
             deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
         }
         timer.wait(deadline.map(|d| d.saturating_duration_since(now)));
@@ -182,9 +207,7 @@ fn pump() -> bool {
 
 /// Puts the window back above other topmost windows.
 fn raise(hwnd: HWND) {
-    // SAFETY: a query without arguments.
-    let state = unsafe { SHQueryUserNotificationState() };
-    if state.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) {
+    if fullscreen::exclusive_fullscreen() {
         return;
     }
     // SAFETY: reorders our own window without moving or activating it.
@@ -203,102 +226,24 @@ fn raise(hwnd: HWND) {
     }
 }
 
-/// Everything that depends on the primary monitor.
-struct Screen {
-    surface: Surface,
-    position: (i32, i32),
-    scale: f32,
-    /// Duration of one display refresh.
-    frame: Duration,
-}
-
-impl Screen {
-    fn new() -> Result<Self, String> {
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let (mut dpi, mut dpi_y) = (96, 96);
-        // SAFETY: the primary monitor contains the origin, and every pointer
-        // refers to a local.
-        unsafe {
-            let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                return Err("GetMonitorInfoW failed".into());
-            }
-            if let Err(e) = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) {
-                log::debug!("assuming 96 DPI: {e}");
-            }
-        }
-        let scale = dpi.max(48) as f32 / 96.0;
-        let (width, height) = logic::window_size(scale);
-        let area = info.rcMonitor;
-        Ok(Self {
-            surface: Surface::new(width, height)?,
-            position: (logic::centered_left(area.left, area.right, width), area.top),
-            scale,
-            frame: Duration::from_secs(1) / refresh_rate(),
-        })
-    }
-
-    fn apply(&self, window: &Window) {
-        window.shared.origin.set(self.position);
-        window.shared.scale.set(self.scale);
-    }
-
-    fn draw(&mut self, window: &Window, island: &mut dyn Island, now: Instant) {
-        let (width, height) = self.surface.size();
-        let scale = self.scale;
-        let pixels = self.surface.pixels_mut();
-        island.draw(
-            &mut Canvas {
-                width: width as u32,
-                height: height as u32,
-                scale,
-                pixels,
-            },
-            now,
-        );
-        logic::swap_red_blue(self.surface.pixels_mut());
-        if let Err(e) = self.surface.present(window.hwnd, self.position) {
-            // Expected while the secure desktop is up.
-            log::debug!("UpdateLayeredWindow: {e}");
-        }
-    }
-
-    /// Catches what mouse messages cannot report: the shape moving under a
-    /// still pointer, and the pointer moving while input passes through.
-    fn sync_pointer(&self, window: &Window, tracker: &mut Tracker, island: &mut dyn Island) {
-        let shared = &*window.shared;
-        let mut cursor = POINT::default();
-        // SAFETY: `cursor` outlives the call. It fails on the secure desktop.
-        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-            shared.set_pass_through(window.hwnd, false);
-            return;
-        }
-        let pixel = (cursor.x - self.position.0, cursor.y - self.position.1);
-        let point = logic::to_logical(pixel, self.scale);
-        tracker.resync(point, shared.region.get(), &mut |event| {
-            deliver(island, event);
-            shared.region.set(island.hit_region());
-        });
-        let alpha = logic::alpha_at(self.surface.pixels(), self.surface.size(), pixel);
-        let through =
-            !shared.pressed.get() && logic::wants_pass_through(shared.region.get(), point, alpha);
-        shared.set_pass_through(window.hwnd, through);
-    }
-}
-
-fn refresh_rate() -> u32 {
-    // SAFETY: borrows the screen DC and returns it.
-    let hz = unsafe {
-        let dc = GetDC(None);
-        let hz = GetDeviceCaps(Some(dc), VREFRESH);
-        ReleaseDC(None, dc);
-        hz
+/// Catches what mouse messages cannot report: the shape moving under a still
+/// pointer, and the pointer moving while input passes through.
+fn sync_pointer(screen: &Screen, window: &Window, tracker: &mut Tracker, island: &mut dyn Island) {
+    let shared = &*window.shared;
+    let Some(cursor) = screen::cursor() else {
+        shared.set_pass_through(window.hwnd, false);
+        return;
     };
-    // 0 and 1 mean "hardware default".
-    u32::try_from(hz).ok().filter(|&hz| hz > 1).unwrap_or(60)
+    let pixel = (cursor.x - screen.position.0, cursor.y - screen.position.1);
+    let point = logic::to_logical(pixel, screen.scale);
+    tracker.resync(point, shared.region.get(), &mut |event| {
+        deliver(island, event);
+        shared.region.set(island.hit_region());
+    });
+    let alpha = logic::alpha_at(screen.surface.pixels(), screen.surface.size(), pixel);
+    let through =
+        !shared.pressed.get() && logic::wants_pass_through(shared.region.get(), point, alpha);
+    shared.set_pass_through(window.hwnd, through);
 }
 
 /// What the waker shares with the window thread.
@@ -409,29 +354,34 @@ impl Drop for Timer {
     }
 }
 
-/// Reports when another application comes to the front, which is when another
-/// topmost window can cover the island.
-struct ForegroundHook(HWINEVENTHOOK);
+/// An event hook for one kind of event, removed on drop.
+struct Hook(HWINEVENTHOOK);
 
-impl ForegroundHook {
-    fn new() -> Self {
+impl Hook {
+    /// A zero `process` or `thread` means all of them.
+    fn new(
+        event: u32,
+        callback: unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32),
+        (process, thread): (u32, u32),
+        flags: u32,
+    ) -> Self {
         // SAFETY: an out-of-context hook calls back on this thread while it
-        // retrieves messages.
+        // retrieves messages, and the callback is 'static.
         Self(unsafe {
             SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
+                event,
+                event,
                 None,
-                Some(on_foreground),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                Some(callback),
+                process,
+                thread,
+                WINEVENT_OUTOFCONTEXT | flags,
             )
         })
     }
 }
 
-impl Drop for ForegroundHook {
+impl Drop for Hook {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
             // SAFETY: unhooks what `new` installed, on the same thread.
