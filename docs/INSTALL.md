@@ -6,7 +6,7 @@
 
 # Installing LiveCapsule
 
-Each CI run and each draft release contains the files below. Check the file names against the
+Each CI run and each release contains the files below. Check the file names against the
 version you downloaded. `VERSION` is the version in `Cargo.toml`.
 
 | Platform | File | Contents |
@@ -46,7 +46,7 @@ Windows 10 version 1809 or later.
 LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the island and its
 tray menu. Timers start from the tray menu, under Start Timer. The minimum version is macOS 10.15.
 
-Show Meetings needs access to your calendars. macOS asks the first time you turn it on. If you said no,
+Show Meetings needs access to your calendars. macOS asks the first time the app runs. If you said no,
 change it in System Settings, Privacy & Security, Calendars. macOS may ask again after an update, because
 the app is ad-hoc signed.
 
@@ -58,7 +58,7 @@ sudo apt install ./livecapsule_VERSION_amd64.deb
 
 Use `arm64` in the name on arm64 machines. The package depends on `libc6` and recommends `curl`
 (album art, calendar links, and the update check), `upower` (battery), `pulseaudio-utils` (volume, output
-device, and microphone), `pipewire-bin` (cameras used through PipeWire), and `xdg-utils` (opening links).
+device, and the microphone and its mute), `pipewire-bin` (cameras used through PipeWire), and `xdg-utils` (opening links).
 `apt` installs the recommended packages unless you pass
 `--no-install-recommends`.
 
@@ -99,8 +99,7 @@ The package supports `x86_64` and `aarch64`. CI builds the `x86_64` package.
 
 ## Calendar links on Windows and Linux
 
-Turn on Show Meetings in the tray menu, under Options. If there is no link yet, `calendar.txt` opens in your
-text editor. Set Calendar Link opens it again later. Put one private `https` or `webcal` link on each line and
+Choose Set Calendar Link in the tray menu, under Options. `calendar.txt` opens in your text editor. Put one private `https` or `webcal` link on each line and
 save. The app notices the change within a minute, and reads the calendars again every ten minutes.
 
 | System | File |
@@ -134,8 +133,8 @@ Then run the package script for your system. The last two values are the version
 
 ```sh
 scripts/bundle-macos.sh target/release/livecapsule \
-    target/release/libcapsule_mediaremote.dylib 1.1.0 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 1.1.0 dist
+    target/release/libcapsule_mediaremote.dylib 1.2.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 1.2.0 dist
 ```
 
 `bundle-macos.sh` must run on macOS. It uses `PlistBuddy`, `plutil` and `codesign`. `bundle-deb.sh`

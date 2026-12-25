@@ -33,11 +33,20 @@ These come from the real app running on each system, cropped to the top of the s
 - Your battery when you plug in, unplug, run low or finish charging.
 - The volume while you change it.
 - Headphones and speakers when they connect, with their battery if they report one.
-- Your next meeting, from ten minutes before it starts, with a Join button if it has a video call. You have
-  to turn this one on first, see below.
-- An orange dot when something is using the mic, and a green one for the camera.
-- Timers, which you start from the tray menu. If music is playing too, the timer gets its own little
-  circle next to the pill.
+- Your next meeting, from ten minutes before it starts, with a Join button if it has a video call.
+- Your browser's downloads while they run. When one is done, click the pill to open it. Programs, archives and
+  anything else that isn't a plain document only get shown in their folder.
+- An orange dot when something is using the mic, and a green one for the camera. Click the dot to mute
+  the mic for every app at once, and again to unmute it. While it's muted you see a red crossed out mic.
+- Timers, which you start from the tray menu.
+- Focus rounds, also in the tray menu: 4 times 25 minutes with short breaks, or 2 times 50 with a longer one. They
+  move on by themselves and tell you when it's time for a break.
+
+It's a shelf for files too. Drag some onto the pill and it opens up and keeps them for you. Go to where you
+need them, open the pill, and drag them out again. The files themselves never move, the shelf only remembers
+where they are, and it forgets when you quit. There's room for five drops.
+
+If two things are going on at once, the second one gets its own little circle next to the pill.
 
 On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
 it floats just under the top edge of the screen.
@@ -49,13 +58,15 @@ They're all in the tray menu, under Options.
 - **Hide When Idle**: the pill only shows up when something is playing or going on, and disappears again
   after. Off by default.
 - **Hide in Fullscreen**: the pill gets out of the way of fullscreen videos, games and slides. The one
-  exception is a timer you set, which still tells you when it's done. On by default.
+  exception is a timer or focus round you started, which still tells you when it's done. On by default.
 - **Show Song Titles**: the title and artist when the song changes. On by default.
-- **Show Meetings**: reads your calendar. Off by default. On a Mac, the system asks for your permission.
-  On Windows and Linux, a text file opens where you paste your calendar's private link. Google Calendar
-  calls it "Secret address in iCal format". Outlook gives you an ICS link when you publish a calendar.
+- **Show Downloads**: your browser's downloads. On by default.
+- **Show Meetings**: reads your calendar. On by default. On a Mac, the system asks for your permission the
+  first time. On Windows and Linux nothing happens until you choose Set Calendar Link and paste your
+  calendar's private link into the text file that opens. Google Calendar calls it "Secret address in iCal
+  format". Outlook gives you an ICS link when you publish a calendar.
 - **Check for Updates**: asks GitHub once a day if there's a newer version, and tells you if there is. It
-  never installs anything by itself. Off by default.
+  never installs anything by itself. On by default.
 
 If you have more than one screen, Show On lets you keep the pill on the main one or have it follow your
 pointer.
@@ -102,16 +113,20 @@ colors and motion are written down in the [design notes](docs/DESIGN.md).
 ### Making a release
 
 The version lives in one place, `Cargo.toml`. Change it there, run `cargo check` so `Cargo.lock` follows,
-and commit both. Then push a tag with the same number, like `v1.1.0`. GitHub builds everything and leaves
-a draft on the Releases page for you to publish.
+and commit both. Then push a tag with the same number, like `v1.2.0`. GitHub builds everything and
+publishes the release. The changelog is the list of commits since the last version, so write commit titles
+that make sense to people. To see it first, run `scripts/changelog.sh v1.2.0` once you've made the tag.
 
 ## Good to know
 
 - The version you're running is at the bottom of the tray menu, or run `livecapsule --version`.
 - On Linux, a few things lean on tools you probably already have: `curl` for album covers, calendar links
   and updates, UPower for the battery, and `pactl` for volume and the mic.
-- The app only goes online for album covers, your calendar links and the update check. The last two stay off
-  until you turn them on.
+- The app only goes online for album covers, your calendar links and the update check. You can turn the last
+  two off under Options.
+- Windows and Linux browsers don't say how big a download is, so there you see how much has arrived
+  and not a percentage.
+- With Hide When Idle on, there's no pill to drop files on while nothing is going on. Use Open Shelf in the tray menu.
 - Your calendar link is as good as a password for your calendar. It stays on your computer, in
   `calendar.txt` next to the app's settings.
 - GNOME on Wayland doesn't let apps pin themselves to the top of the screen, so there LiveCapsule runs

@@ -51,10 +51,39 @@ window only reports what it sees through `Island::set_covered`. The island decid
 | KDE on Wayland | The compositor puts them above the island | Chosen by the compositor |
 | GNOME on Wayland | X11 apps only | Only while over X11 apps |
 
+## Files dragged on and off
+
+The window reports files that are dragged over the island through `Island::files`, and only local ones. After
+each movement with the button down it asks `Island::take_drag` whether the press has become a drag off the
+shelf. Such a drag offers copies only, so no app can move or delete the original.
+
+| | Mechanism |
+| --- | --- |
+| Windows | OLE drag and drop, with the shell's own data object |
+| macOS | `NSDraggingDestination` and `NSDraggingSource` |
+| X11 | XDND version 5 |
+| Wayland | `wl_data_device`, version 3 for dragging out |
+
+The shelf keeps paths in memory and nothing else. A click opens a file only if its type is on a short list of
+documents, pictures, sound and video in `capsule-ui/src/files.rs`. Everything else is shown in its folder.
+
+## Downloads
+
+| | Source | Size known |
+| --- | --- | --- |
+| macOS | The `NSProgress` that browsers publish for Finder. The folder is never read, so macOS asks for no permission | Yes |
+| Windows, Linux | Partial files in the Downloads folder (`.crdownload`, `.part` and so on), with change notifications | No |
+
+## Muting the microphone
+
+The system's own mute of the default input, so it holds for every app: Core Audio on Windows and macOS, and
+`pactl` on Linux. A Mac microphone without a mute has its input volume set to zero, and back. The island shows a
+change only after the system reports it. Quitting leaves the microphone as it is.
+
 ## Going online
 
 Album covers, calendar links, and the update check use the system's `curl`, over `https` only. The calendar
-and the update check start switched off. The update check reads where GitHub's "latest release" page leads.
+and the update check can be switched off in the tray menu. The update check reads where GitHub's "latest release" page leads.
 Links found in calendar events open only if they are `https` and on a list of known video call services.
 
 ## Idle cost
