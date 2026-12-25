@@ -6,6 +6,7 @@ mod art;
 pub mod audio;
 mod battery;
 pub mod media;
+pub mod microphone;
 pub mod power;
 pub mod privacy;
 

@@ -80,6 +80,11 @@ extern "C" {
         size: *mut u32,
         data: *mut c_void,
     ) -> i32;
+    fn AudioObjectIsPropertySettable(
+        object: u32,
+        address: *const Address,
+        settable: *mut u8,
+    ) -> i32;
     fn AudioObjectSetPropertyData(
         object: u32,
         address: *const Address,
@@ -203,6 +208,29 @@ pub(super) fn get<T: Plain>(object: u32, target: Address) -> Option<T> {
     (status == 0 && size as usize == size_of::<T>()).then_some(value)
 }
 
+/// False also when the object has no such property.
+pub(super) fn settable(object: u32, target: Address) -> bool {
+    let mut settable = 0;
+    // SAFETY: `settable` receives one Boolean.
+    let status = unsafe { AudioObjectIsPropertySettable(object, &target, &mut settable) };
+    status == 0 && settable != 0
+}
+
+pub(super) fn set<T: Plain>(object: u32, target: Address, value: T) -> bool {
+    // SAFETY: `value` holds the number of bytes passed.
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            object,
+            &target,
+            0,
+            ptr::null(),
+            size_of::<T>() as u32,
+            (&raw const value).cast(),
+        )
+    };
+    status == 0
+}
+
 /// A property holding object IDs.
 pub(super) fn list(object: u32, target: Address) -> Vec<u32> {
     let mut size = 0;
@@ -233,7 +261,7 @@ pub(super) fn list(object: u32, target: Address) -> Vec<u32> {
 }
 
 /// A property that is a string.
-fn text(device: u32, selector: u32) -> Option<String> {
+pub(super) fn text(device: u32, selector: u32) -> Option<String> {
     let mut string: *const NSString = ptr::null();
     let mut size = size_of_val(&string) as u32;
     let target = address(selector, GLOBAL, MAIN);

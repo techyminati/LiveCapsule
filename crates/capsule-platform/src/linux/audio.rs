@@ -7,7 +7,7 @@
 //! PipeWire answers it through pipewire-pulse. One `pactl subscribe` child says when
 //! to read again, so nothing runs while nothing changes.
 
-use super::{battery, privacy};
+use super::{battery, microphone, privacy};
 use crate::battery::Outputs;
 use crate::linux_sound::{self as sound, Change, Sink, Stream};
 use capsule_core::{PlatformEvent, Volume};
@@ -58,6 +58,7 @@ fn run(events: Sender<PlatformEvent>) {
                 let _ = reporter.events.send(PlatformEvent::Volume(None));
                 let _ = reporter.events.send(PlatformEvent::Output(None));
                 privacy::set_microphone(&reporter.events, false);
+                microphone::gone();
                 return;
             }
             Err(error) => log::debug!("cannot start pactl: {error}"),
@@ -66,6 +67,7 @@ fn run(events: Sender<PlatformEvent>) {
             log::warn!("no sound server, retrying");
             warned = true;
         }
+        microphone::gone();
         if !privacy::set_microphone(&reporter.events, false) {
             return;
         }
@@ -111,7 +113,7 @@ fn die_with_parent(command: &mut Command) {
 
 /// Runs one pactl query. C.UTF-8 keeps messages in English without mangling
 /// device names, which pactl 16 does to non-ASCII JSON strings under plain C.
-fn pactl(args: &[&str]) -> Option<String> {
+pub(super) fn pactl(args: &[&str]) -> Option<String> {
     let output = Command::new("pactl")
         .args(args)
         .env("LC_ALL", "C.UTF-8")
@@ -153,19 +155,26 @@ impl Reporter {
             }
         });
         // Read the current state only after subscribing, so no change falls between.
+        microphone::changed();
         self.read_output() && self.read_microphone() && self.watch(&changes)
     }
 
     fn watch(&mut self, changes: &Receiver<Change>) -> bool {
         while let Ok(first) = changes.recv() {
-            let mut output = first == Change::Output;
+            let mut output = matches!(first, Change::Output | Change::Server);
             let mut capture = first == Change::Capture;
+            // The server names the default source.
+            let mut source = matches!(first, Change::Source | Change::Server);
             let deadline = Instant::now() + BURST;
             while let Ok(next) =
                 changes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
-                output |= next == Change::Output;
+                output |= matches!(next, Change::Output | Change::Server);
                 capture |= next == Change::Capture;
+                source |= matches!(next, Change::Source | Change::Server);
+            }
+            if source {
+                microphone::changed();
             }
             if output && !self.read_output() || capture && !self.read_microphone() {
                 return false;

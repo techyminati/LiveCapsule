@@ -4,5 +4,6 @@
 
 pub mod audio;
 pub mod media;
+pub mod microphone;
 pub mod power;
 pub mod privacy;
