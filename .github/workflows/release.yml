@@ -13,11 +13,14 @@ permissions:
 
 jobs:
   version:
-    name: check the version
+    name: check the version, write the changelog
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # All of the history, because the changelog comes from it.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Compare the tag with Cargo.toml
         env:
           TAG: ${{ github.ref_name }}
@@ -27,13 +30,26 @@ jobs:
             echo "::error::The tag is $TAG, but Cargo.toml says $version. Change one of them."
             exit 1
           fi
+      - name: Write the changelog
+        # Unlike the default, this one stops when the first command of a pipe fails.
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          scripts/changelog.sh "$TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | tee CHANGELOG.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: changelog
+          path: CHANGELOG.md
+          if-no-files-found: error
+          retention-days: 14
 
   ci:
     needs: version
     uses: ./.github/workflows/ci.yml
 
   release:
-    name: draft release
+    name: publish the release
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -44,6 +60,12 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
+      - name: Download the changelog
+        uses: actions/download-artifact@v4
+        with:
+          name: changelog
+          path: notes
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -57,9 +79,10 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create draft release
+      # The files are uploaded before the release becomes visible.
+      - name: Publish the release
         working-directory: dist
         run: |
-          gh release create "$TAG" --draft --verify-tag \
-            --title "LiveCapsule $TAG" --generate-notes \
+          gh release create "$TAG" --verify-tag \
+            --title "LiveCapsule $TAG" --notes-file ../notes/CHANGELOG.md \
             -- *
