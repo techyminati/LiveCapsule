@@ -8,22 +8,26 @@
 //! Fullscreen apps are recognized from window bounds, layers, and owners,
 //! which need no permission, unlike window titles.
 
+mod drag;
+
 use block2::RcBlock;
 use capsule_core::{
-    BuildIsland, Canvas, Display, Flow, Island, NextFrame, Notch, Placement, PointerEvent, Waker,
-    WINDOW_HEIGHT, WINDOW_WIDTH,
+    BuildIsland, Canvas, Display, FileDrag, Flow, Island, NextFrame, Notch, Placement,
+    PointerEvent, Waker, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidChangeScreenParametersNotification, NSApplicationPresentationOptions,
-    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSMainMenuWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSStatusWindowLevel,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
+    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingContext, NSDraggingDestination,
+    NSDraggingInfo, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSMainMenuWindowLevel, NSPanel, NSPasteboardTypeFileURL,
+    NSRunningApplication, NSScreen, NSStatusWindowLevel, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidWakeNotification,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
@@ -39,6 +43,7 @@ use objc2_foundation::{
 use objc2_quartz_core::{kCAGravityTopLeft, CADisplayLink, CALayer, CATransaction};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -89,17 +94,27 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            with_host(|host| host.button(true));
+            with_host(|host| {
+                // No click gets here while a drag session runs, so one that
+                // never reported its end is over.
+                host.drag_ended(false);
+                host.button(true);
+            });
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
-            with_host(|host| host.button(false));
+            with_host(Host::release_button);
         }
 
+        // A drag that the island asked for starts here, where the event that
+        // the session needs is at hand.
         #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, _event: &NSEvent) {
-            with_host(Host::update);
+        fn mouse_dragged(&self, event: &NSEvent) {
+            with_host(|host| {
+                host.update();
+                host.start_drag(self, event);
+            });
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -128,6 +143,69 @@ define_class!(
             with_host(Host::frame);
         }
     }
+
+    // SAFETY: NSObjectProtocol has no requirements of its own.
+    unsafe impl NSObjectProtocol for View {}
+
+    // SAFETY: the signatures are the protocol's.
+    unsafe impl NSDraggingDestination for View {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            drag_moved(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            drag_moved(info)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            with_host(Host::files_left);
+        }
+
+        // A cancelled drag may end without ever having exited.
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) {
+            with_host(Host::files_left);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            ask_host(|host| host.drop_files(info)).unwrap_or(false)
+        }
+    }
+
+    // SAFETY: the signatures are the protocol's.
+    unsafe impl NSDraggingSource for View {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn source_mask(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            drag::OFFERED
+        }
+
+        // Command or Control would ask for a move or a link, which are not on
+        // offer, and so refuse the drop.
+        #[unsafe(method(ignoreModifierKeysForDraggingSession:))]
+        fn ignore_modifiers(&self, _session: &NSDraggingSession) -> bool {
+            true
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn session_ended(
+            &self,
+            _session: &NSDraggingSession,
+            _point: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            let taken = operation != NSDragOperation::None;
+            // Queued, in case this arrives while the host is busy.
+            later(move |host| host.drag_ended(taken));
+        }
+    }
 );
 
 define_class!(
@@ -154,15 +232,21 @@ define_class!(
 
 /// Runs `f` unless the host is gone or already busy further up the stack.
 fn with_host(f: impl FnOnce(&mut Host)) {
+    ask_host(f);
+}
+
+/// Like [`with_host`], for callbacks that need an answer.
+fn ask_host<T>(f: impl FnOnce(&mut Host) -> T) -> Option<T> {
     autoreleasepool(|_| {
         HOST.with(|cell| {
-            if let Ok(mut slot) = cell.try_borrow_mut() {
-                if let Some(host) = slot.as_mut() {
-                    f(host);
-                }
-            }
-        });
-    });
+            let mut slot = cell.try_borrow_mut().ok()?;
+            slot.as_mut().map(f)
+        })
+    })
+}
+
+fn drag_moved(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+    ask_host(|host| host.drag_moved(info)).unwrap_or(NSDragOperation::None)
 }
 
 /// Queues `f` on the main thread. Callable from any thread.
@@ -317,6 +401,14 @@ enum Pace {
     Once(Instant, Retained<NSTimer>),
 }
 
+/// The drag that the island asked for.
+enum Outgoing {
+    None,
+    /// Waits for a mouse event to start the session from.
+    Taken(Vec<PathBuf>),
+    Running,
+}
+
 struct Host {
     mtm: MainThreadMarker,
     island: Box<dyn Island>,
@@ -329,6 +421,12 @@ struct Host {
     /// Whether the island was last told the pointer is over it.
     inside: bool,
     pressed: bool,
+    /// Another app's files are over the island, and it was told so.
+    hovering: bool,
+    /// The files of the drag over the window, by its sequence number, so that
+    /// the pasteboard is read once for each drag.
+    offered: Option<(isize, Vec<PathBuf>)>,
+    outgoing: Outgoing,
     last_move: (f32, f32),
     exiting: bool,
     is_air: bool,
@@ -398,6 +496,9 @@ impl Host {
             )
         };
         view.addTrackingArea(&area);
+        // SAFETY: AppKit's pasteboard type constant is always initialized.
+        let file_url = unsafe { NSPasteboardTypeFileURL };
+        view.registerForDraggedTypes(&NSArray::from_slice(&[file_url]));
         panel.setContentView(Some(&view));
 
         let link = view
@@ -425,6 +526,9 @@ impl Host {
             scale: 0.0,
             inside: false,
             pressed: false,
+            hovering: false,
+            offered: None,
+            outgoing: Outgoing::None,
             last_move: (f32::NAN, f32::NAN),
             exiting: false,
             is_air: is_macbook_air(),
@@ -444,7 +548,7 @@ impl Host {
         let Some(primary) = screens.firstObject() else {
             return;
         };
-        let chosen = if self.pressed {
+        let chosen = if self.holding() {
             self.panel.screen()
         } else {
             self.stale = false;
@@ -492,9 +596,14 @@ impl Host {
         self.frame();
     }
 
+    /// Whether a press or a file drag keeps the window on its display.
+    fn holding(&self) -> bool {
+        self.pressed || self.hovering || !matches!(self.outgoing, Outgoing::None)
+    }
+
     /// Moves to the display the placement asks for, if that is another one.
     fn follow(&mut self) {
-        if self.pressed {
+        if self.holding() {
             return;
         }
         // This runs on every mouse movement, so ask AppKit for the screens only
@@ -662,24 +771,149 @@ impl Host {
 
     /// Makes the window click-through or not, and tells the island about movement.
     fn sync_pointer(&mut self) {
+        // The buttons are the only sign here of another app's drag.
+        let held = NSEvent::pressedMouseButtons() & 1 != 0;
+        self.track(drag::held_elsewhere(held, self.pressed));
+    }
+
+    fn track(&mut self, held_elsewhere: bool) {
         let (x, y) = self.pointer_position();
-        let region = self.island.hit_region();
-        let over = region.width > 0.0 && region.height > 0.0 && region.contains(x, y);
+        let over = self.over_region(x, y);
+        // Accepting events as soon as another app's drag reaches the region is
+        // what lets it be dropped here.
         let wanted = over || self.pressed;
         if self.panel.ignoresMouseEvents() == wanted {
             self.panel.setIgnoresMouseEvents(!wanted);
         }
+        if self.hovering {
+            if over {
+                return;
+            }
+            // A window that has turned click-through may hear of no exit.
+            self.hovering = false;
+            self.island.files(FileDrag::Left, Instant::now());
+        }
         if wanted {
-            if !self.inside || self.last_move != (x, y) {
+            if !held_elsewhere && (!self.inside || self.last_move != (x, y)) {
                 self.inside = true;
                 self.last_move = (x, y);
                 self.island
                     .pointer(PointerEvent::Moved { x, y }, Instant::now());
+                self.ask_for_drag();
             }
         } else if self.inside {
             self.inside = false;
             self.island.pointer(PointerEvent::Left, Instant::now());
         }
+    }
+
+    /// Ends the press if the island wants to drag files away with it.
+    fn ask_for_drag(&mut self) {
+        if !self.pressed {
+            return;
+        }
+        if let Some(files) = self.island.take_drag() {
+            self.pressed = false;
+            self.outgoing = Outgoing::Taken(files);
+        }
+    }
+
+    fn start_drag(&mut self, view: &View, event: &NSEvent) {
+        let files = match std::mem::replace(&mut self.outgoing, Outgoing::Running) {
+            Outgoing::Taken(files) => files,
+            other => {
+                self.outgoing = other;
+                return;
+            }
+        };
+        // A session begun after the release would wait for another click.
+        let held = NSEvent::pressedMouseButtons() & 1 != 0;
+        if !held || !drag::begin(view, ProtocolObject::from_ref(view), event, &files) {
+            self.drag_ended(false);
+        }
+    }
+
+    /// Reports the end of the island's own drag, once.
+    fn drag_ended(&mut self, taken: bool) {
+        if matches!(self.outgoing, Outgoing::None) {
+            return;
+        }
+        self.outgoing = Outgoing::None;
+        self.island.files(FileDrag::Ended { taken }, Instant::now());
+        self.update();
+    }
+
+    fn release_button(&mut self) {
+        // Released before there was an event to start the drag from.
+        if matches!(self.outgoing, Outgoing::Taken(_)) {
+            self.drag_ended(false);
+        }
+        self.button(false);
+    }
+
+    /// Answers another app's drag, and tells the island where its files are.
+    fn drag_moved(&mut self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let (x, y) = self.pointer_position();
+        if self.exiting || !self.offer(info, x, y).accepted() {
+            self.files_left();
+            return NSDragOperation::None;
+        }
+        // AppKit repeats updates while the pointer rests.
+        if !self.hovering || self.last_move != (x, y) {
+            self.hovering = true;
+            self.last_move = (x, y);
+            self.island.files(FileDrag::Over { x, y }, Instant::now());
+            self.update();
+        }
+        drag::OFFERED
+    }
+
+    fn drop_files(&mut self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+        let (x, y) = self.pointer_position();
+        let accepted = !self.exiting && self.offer(info, x, y).accepted();
+        // Some may have gone while they hovered.
+        let files = match self.offered.take() {
+            Some((_, files)) if accepted => drag::local_files(files, Path::exists),
+            _ => Vec::new(),
+        };
+        if files.is_empty() {
+            self.files_left();
+            return false;
+        }
+        self.hovering = false;
+        self.island
+            .files(FileDrag::Dropped { x, y, files }, Instant::now());
+        self.update();
+        true
+    }
+
+    fn offer(&mut self, info: &ProtocolObject<dyn NSDraggingInfo>, x: f32, y: f32) -> drag::Offer {
+        // Only a drag from this app has a source object here.
+        let own = info.draggingSource().is_some();
+        let sequence = info.draggingSequenceNumber();
+        if !own && !matches!(self.offered, Some((read, _)) if read == sequence) {
+            self.offered = Some((sequence, drag::read_files(&info.draggingPasteboard())));
+        }
+        drag::Offer {
+            own,
+            copy_allowed: info.draggingSourceOperationMask().contains(drag::OFFERED),
+            over_region: self.over_region(x, y),
+            has_files: matches!(&self.offered, Some((_, files)) if !files.is_empty()),
+        }
+    }
+
+    /// Tells the island that the files it was shown are gone.
+    fn files_left(&mut self) {
+        if self.hovering {
+            self.hovering = false;
+            self.island.files(FileDrag::Left, Instant::now());
+            self.update();
+        }
+    }
+
+    fn over_region(&self, x: f32, y: f32) -> bool {
+        let region = self.island.hit_region();
+        region.width > 0.0 && region.height > 0.0 && region.contains(x, y)
     }
 
     fn pointer_position(&self) -> (f32, f32) {
@@ -696,8 +930,9 @@ impl Host {
             return;
         }
         let (x, y) = self.pointer_position();
-        // A click can arrive before any movement was seen.
-        self.sync_pointer();
+        // A click can arrive before any movement was seen. The button that is
+        // down then is the island's own.
+        self.track(false);
         self.pressed = down;
         let event = if down {
             PointerEvent::Down { x, y }
