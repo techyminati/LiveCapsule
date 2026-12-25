@@ -43,6 +43,8 @@ mod os;
 mod windows_convert;
 
 pub mod calendar;
+pub mod downloads;
+pub mod microphone;
 mod switch;
 pub mod updates;
 pub use switch::Switch;

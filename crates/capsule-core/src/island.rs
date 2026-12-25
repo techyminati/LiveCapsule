@@ -5,6 +5,7 @@
 //! The contract between a native window and what is drawn inside it.
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -78,6 +79,23 @@ pub enum PointerEvent {
     },
 }
 
+/// Files that someone drags onto the island, or off it. Coordinates are as in
+/// [`PointerEvent`]. No pointer events are sent while files are over the island.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileDrag {
+    /// Files from another app are over the hit region. Sent when they arrive
+    /// and on each move. Never sent for anything that is not a local file, nor
+    /// for a drag that the island itself started.
+    Over { x: f32, y: f32 },
+    /// They left without being dropped.
+    Left,
+    /// At least one absolute path. The files stay where they are.
+    Dropped { x: f32, y: f32, files: Vec<PathBuf> },
+    /// The drag that [`Island::take_drag`] asked for is over. `taken` means that
+    /// another app accepted the files.
+    Ended { taken: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextFrame {
     /// Something is moving: draw again on the next display refresh.
@@ -122,6 +140,14 @@ pub trait Island {
     /// Called after someone used the [`Waker`].
     fn wake(&mut self, now: Instant) -> Flow;
     fn pointer(&mut self, event: PointerEvent, now: Instant);
+    fn files(&mut self, _event: FileDrag, _now: Instant) {}
+    /// Asked after each `pointer` call with [`PointerEvent::Moved`] while the
+    /// button is down. For `Some`, never empty, the window starts a drag of the
+    /// system's own that offers copies of these files, never to move them. The
+    /// press is over then: no `Up` follows, but [`FileDrag::Ended`] always does.
+    fn take_drag(&mut self) -> Option<Vec<PathBuf>> {
+        None
+    }
     /// Tells the island about the display it is on, before the first draw and
     /// after each display change. The window's top edge is the screen's.
     fn set_notch(&mut self, _notch: Option<Notch>, _now: Instant) {}

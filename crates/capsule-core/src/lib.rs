@@ -8,6 +8,7 @@ mod island;
 pub use island::*;
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -100,6 +101,8 @@ pub struct Settings {
     pub display: Display,
     /// Show the title and artist for a moment when the song changes.
     pub show_song_titles: bool,
+    /// Show downloads while they run and when they are done.
+    pub show_downloads: bool,
     /// Off until asked for: it reads the person's calendar.
     pub show_meetings: bool,
     /// Off until asked for: it contacts GitHub once a day.
@@ -116,6 +119,7 @@ impl Default for Settings {
             hide_in_fullscreen: true,
             display: Display::Main,
             show_song_titles: true,
+            show_downloads: true,
             show_meetings: false,
             check_for_updates: false,
             show_lens: true,
@@ -177,6 +181,26 @@ pub struct Release {
     pub url: String,
 }
 
+/// A file that a browser is still downloading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    /// Stays the same until the download is over.
+    pub id: String,
+    /// The name the file will have. Empty while the browser has not told.
+    pub name: String,
+    /// Bytes so far. In some other unit when `total` is known and is too.
+    pub received: u64,
+    /// `None` when the system cannot tell how much is still to come.
+    pub total: Option<u64>,
+}
+
+/// A download that is complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Privacy {
     pub microphone: bool,
@@ -197,6 +221,14 @@ pub enum PlatformEvent {
     Output(Option<AudioOutput>),
     /// Whether any app is using the microphone or the camera.
     Privacy(Privacy),
+    /// Whether the current microphone is muted. The first one is where things
+    /// stand. `None` when there is no microphone, or none that can be muted.
+    Microphone(Option<bool>),
+    /// Every download that is running, oldest first. At most twice a second.
+    Downloads(Vec<Download>),
+    /// Follows a [`PlatformEvent::Downloads`] without this one in it. Not sent
+    /// for a download that was cancelled or failed.
+    Downloaded(Downloaded),
     /// The next meeting to start within a day. One that began less than
     /// [`MEETING_LATE_MS`] ago still counts, unless it is over.
     Meeting(Option<Meeting>),

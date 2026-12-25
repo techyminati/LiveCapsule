@@ -310,14 +310,14 @@ dependencies = [
 
 [[package]]
 name = "capsule-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "capsule-draw"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "capsule-core",
  "cosmic-text",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "capsule-mediaremote"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "block2",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "capsule-platform"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "block2",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "capsule-shell"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "capsule-core",
  "ksni",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "capsule-ui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "capsule-core",
  "capsule-draw",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "capsule-window"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "block2",
  "capsule-core",
@@ -981,7 +981,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "livecapsule"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "capsule-core",
  "capsule-platform",
