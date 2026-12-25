@@ -70,9 +70,9 @@ impl Screen {
     }
 
     /// Whether the island belongs on another monitor than this one. Never while
-    /// the button is down.
+    /// the button is down or files are being dragged.
     pub fn misplaced(&self, window: &Window, wanted: Display) -> bool {
-        if window.shared.pressed.get() {
+        if window.shared.holding() {
             return false;
         }
         self.display != wanted
@@ -82,9 +82,9 @@ impl Screen {
 
     /// Lays out again after a move or a change to the displays.
     pub fn rebuild(&mut self, window: &Window, wanted: Display) {
-        let pressed = window.shared.pressed.get();
-        let display = if pressed { self.display } else { wanted };
-        let keep = pressed || (display == Display::Pointer && self.pointer_inside(window));
+        let held = window.shared.holding();
+        let display = if held { self.display } else { wanted };
+        let keep = held || (display == Display::Pointer && self.pointer_inside(window));
         match Self::new(display, Some(self.monitor), keep) {
             Ok(new) => *self = new,
             Err(e) => log::warn!("keeping the old layout: {e}"),

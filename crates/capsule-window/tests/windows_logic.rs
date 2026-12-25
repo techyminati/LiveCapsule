@@ -7,7 +7,7 @@
 #[path = "../src/windows/logic.rs"]
 mod logic;
 
-use capsule_core::{PointerEvent, Rect};
+use capsule_core::{FileDrag, PointerEvent, Rect};
 use logic::*;
 use std::time::Duration;
 
@@ -252,4 +252,60 @@ fn a_background_fullscreen_window_is_remembered_while_it_lasts() {
     let front = Some((2, Verdict::Uncovered));
     assert_eq!(covering_window(front, Some(1), still), None);
     assert_eq!(covering_window(other, None, still), None);
+}
+
+#[test]
+fn only_offered_copies_inside_the_region_are_accepted() {
+    let inside = (150.0, 20.0);
+    let copy_or_move = DROPEFFECT_COPY | 2;
+    assert_eq!(
+        drop_effect(true, copy_or_move, REGION, inside),
+        DROPEFFECT_COPY
+    );
+    // A source that allows only a move or a link.
+    assert_eq!(drop_effect(true, 2 | 4, REGION, inside), DROPEFFECT_NONE);
+    assert_eq!(
+        drop_effect(false, copy_or_move, REGION, inside),
+        DROPEFFECT_NONE
+    );
+    assert_eq!(
+        drop_effect(true, copy_or_move, REGION, (90.0, 20.0)),
+        DROPEFFECT_NONE
+    );
+}
+
+#[test]
+fn files_report_arrival_moves_and_leaving_once() {
+    let at = Some((150.0, 20.0));
+    let over = Some(FileDrag::Over { x: 150.0, y: 20.0 });
+    assert_eq!(file_step(None, at), over);
+    assert_eq!(file_step(at, at), None);
+    assert_eq!(file_step(Some((151.0, 20.0)), at), over);
+    assert_eq!(file_step(at, None), Some(FileDrag::Left));
+    assert_eq!(file_step(None, None), None);
+}
+
+#[test]
+fn only_paths_on_a_drive_have_a_root() {
+    let root = |path: &str| drive_root(&path.encode_utf16().collect::<Vec<_>>());
+    let c: Vec<u16> = "C:\\\0".encode_utf16().collect();
+    assert_eq!(root("C:\\Users\\a.txt").map(Vec::from), Some(c));
+    assert_eq!(root("\\\\server\\share\\a.txt"), None);
+    assert_eq!(root("\\\\?\\C:\\a.txt"), None);
+    assert_eq!(root("C:a.txt"), None);
+    assert_eq!(root("a.txt"), None);
+    assert_eq!(root(""), None);
+}
+
+#[test]
+fn a_drag_out_takes_the_press_and_no_up_follows() {
+    let mut tracker = Tracker::default();
+    let (x, y) = (150.0, 20.0);
+    run(&mut tracker, &[Input::Down { x, y }]);
+    assert!(tracker.is_down());
+    tracker.lift();
+    assert!(!tracker.is_down());
+    assert_eq!(run(&mut tracker, &[Input::Up { x, y }]), []);
+    // The island still hears that the pointer left it.
+    assert_eq!(run(&mut tracker, &[Input::Leave]), [PointerEvent::Left]);
 }

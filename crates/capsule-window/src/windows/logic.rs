@@ -5,7 +5,7 @@
 //! The arithmetic of the Windows backend, free of Win32 so that it can be
 //! tested on any machine (see `tests/windows_logic.rs`).
 
-use capsule_core::{PointerEvent, Rect, WINDOW_HEIGHT, WINDOW_WIDTH};
+use capsule_core::{FileDrag, PointerEvent, Rect, WINDOW_HEIGHT, WINDOW_WIDTH};
 use std::time::Duration;
 
 /// Physical size of the window at `scale` physical pixels per logical pixel.
@@ -55,6 +55,42 @@ pub fn alpha_at(pixels: &[u8], (width, height): (i32, i32), (x, y): (i32, i32)) 
 /// outside the hit region, such as the soft shadow, need help.
 pub fn wants_pass_through(region: Rect, (x, y): (f32, f32), alpha: u8) -> bool {
     alpha > 0 && !region.contains(x, y)
+}
+
+// Drop effects, repeated here like the window styles below.
+pub const DROPEFFECT_NONE: u32 = 0;
+pub const DROPEFFECT_COPY: u32 = 1;
+
+/// The answer to files at `(x, y)`. `offered` means the data is nothing but
+/// local files from someone else; `allowed` is what their source permits. Only
+/// ever a copy: a source that allows nothing but a move is refused.
+pub fn drop_effect(offered: bool, allowed: u32, region: Rect, (x, y): (f32, f32)) -> u32 {
+    if offered && allowed & DROPEFFECT_COPY != 0 && region.contains(x, y) {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_NONE
+    }
+}
+
+/// What to tell the island when accepted files were last reported at `last` and
+/// are now at `now`, `None` meaning not over it.
+pub fn file_step(last: Option<(f32, f32)>, now: Option<(f32, f32)>) -> Option<FileDrag> {
+    match now {
+        // The drag loop also asks while the pointer rests.
+        Some((x, y)) => (last != now).then_some(FileDrag::Over { x, y }),
+        None => last.map(|_| FileDrag::Left),
+    }
+}
+
+/// The root, such as `C:\` with its terminator, of a UTF-16 path that names a
+/// drive. Network shares and device paths have none.
+pub fn drive_root(path: &[u16]) -> Option<[u16; 4]> {
+    let &[letter, colon, slash, ..] = path else {
+        return None;
+    };
+    let lettered = u8::try_from(letter).is_ok_and(|l| l.is_ascii_alphabetic());
+    (lettered && colon == u16::from(b':') && slash == u16::from(b'\\'))
+        .then_some([letter, colon, slash, 0])
 }
 
 /// A wait in `SetWaitableTimer` units: negative (relative) 100 ns ticks.
@@ -188,6 +224,17 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// Whether a press has not been released.
+    pub fn is_down(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Ends the press without an `Up`, because a drag of files took it over.
+    /// A pointer that was on the island still has to leave it.
+    pub fn lift(&mut self) {
+        self.drag = None;
+    }
+
     pub fn handle(&mut self, input: Input, region: Rect, emit: &mut dyn FnMut(PointerEvent)) {
         match input {
             Input::Move { x, y } => {

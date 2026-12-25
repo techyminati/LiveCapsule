@@ -4,6 +4,8 @@
 
 //! The native window. Its procedure only records what happened; the event loop
 //! talks to the island, so nothing re-enters it and no panic can cross Win32.
+//! The one exception is a drag out, which blocks the event loop: see
+//! [`Shared::while_ticking`].
 
 use super::logic::{self, Input};
 use ::windows::core::{w, PCWSTR};
@@ -14,10 +16,18 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::*;
-use capsule_core::Rect;
+use capsule_core::{FileDrag, Rect};
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 const CLASS: PCWSTR = w!("LiveCapsule.Island");
+const DRAG_TIMER: usize = 1;
+
+/// Something for the event loop to tell the island, in the order it happened.
+pub enum Event {
+    Mouse(Input),
+    Files(FileDrag),
+}
 
 /// State shared between the window procedure and the event loop, which run on
 /// the same thread.
@@ -27,20 +37,56 @@ pub struct Shared {
     pub origin: Cell<(i32, i32)>,
     pub scale: Cell<f32>,
     pub region: Cell<Rect>,
-    pub inputs: RefCell<Vec<Input>>,
+    pub inputs: RefCell<Vec<Event>>,
     pub pressed: Cell<bool>,
+    /// Where accepted files from another app were last reported.
+    pub file_over: Cell<Option<(f32, f32)>>,
+    /// The system's drag loop is offering our own files.
+    pub dragging_out: Cell<bool>,
     /// The display, DPI, or settings changed, or the machine resumed.
     pub relayout: Cell<bool>,
     pub close: Cell<bool>,
     tracking: Cell<bool>,
     pass_through: Cell<bool>,
+    tick: Cell<Option<*mut (dyn FnMut() + 'static)>>,
 }
 
 impl Shared {
-    fn push(&self, input: Input) {
+    pub fn push(&self, event: Event) {
         if let Ok(mut inputs) = self.inputs.try_borrow_mut() {
-            inputs.push(input);
+            inputs.push(event);
         }
+    }
+
+    /// Whether a press or a drag ties the window to its monitor.
+    pub fn holding(&self) -> bool {
+        self.pressed.get() || self.file_over.get().is_some() || self.dragging_out.get()
+    }
+
+    /// Runs `body`, which blocks in a modal loop of the system's, and calls
+    /// `tick` from the window procedure every `interval` until it returns.
+    pub fn while_ticking<R>(
+        &self,
+        hwnd: HWND,
+        interval: Duration,
+        tick: &mut dyn FnMut(),
+        body: impl FnOnce() -> R,
+    ) -> R {
+        let tick: *mut (dyn FnMut() + '_) = tick;
+        // SAFETY: only the lifetime changes. The pointer is cleared below,
+        // before the borrow it came from ends.
+        let tick: *mut (dyn FnMut() + 'static) = unsafe { std::mem::transmute(tick) };
+        self.tick.set(Some(tick));
+        let millis = u32::try_from(interval.as_millis()).unwrap_or(16).max(1);
+        // SAFETY: a timer on our own live window.
+        if unsafe { SetTimer(Some(hwnd), DRAG_TIMER, millis, None) } == 0 {
+            log::debug!("the island stands still during this drag");
+        }
+        let result = body();
+        // SAFETY: as above.
+        let _ = unsafe { KillTimer(Some(hwnd), DRAG_TIMER) };
+        self.tick.set(None);
+        result
     }
 
     pub fn passes_through(&self) -> bool {
@@ -130,14 +176,25 @@ impl Drop for Window {
     }
 }
 
+/// The state of `hwnd`, if it is our window and still alive.
+///
+/// # Safety
+///
+/// `hwnd` must belong to this module's class, and the reference must not be
+/// kept beyond the current message or callback.
+pub unsafe fn shared_of<'a>(hwnd: HWND) -> Option<&'a Shared> {
+    // SAFETY: the pointer is null or points at the `Shared` that outlives it.
+    unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref() }
+}
+
 unsafe extern "system" fn procedure(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: the pointer is null or points at the `Shared` that outlives it.
-    let shared = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared).as_ref() };
+    // SAFETY: this is the procedure of our class, and the reference ends with it.
+    let shared = unsafe { shared_of(hwnd) };
     if let Some(shared) = shared {
         if let Some(result) = handle(shared, hwnd, message, wparam, lparam) {
             return result;
@@ -183,11 +240,11 @@ fn handle(
                     .set(unsafe { TrackMouseEvent(&mut track) }.is_ok());
             }
             let (x, y) = client();
-            shared.push(Input::Move { x, y });
+            shared.push(Event::Mouse(Input::Move { x, y }));
         }
         WM_MOUSELEAVE => {
             shared.tracking.set(false);
-            shared.push(Input::Leave);
+            shared.push(Event::Mouse(Input::Leave));
         }
         WM_LBUTTONDOWN => {
             let (x, y) = client();
@@ -196,22 +253,32 @@ fn handle(
                 unsafe { SetCapture(hwnd) };
                 // Set afterwards: taking capture can send WM_CAPTURECHANGED.
                 shared.pressed.set(true);
-                shared.push(Input::Down { x, y });
+                shared.push(Event::Mouse(Input::Down { x, y }));
             }
         }
         WM_LBUTTONUP => {
             // Cleared first: releasing sends WM_CAPTURECHANGED synchronously.
             if shared.pressed.replace(false) {
                 let (x, y) = client();
-                shared.push(Input::Up { x, y });
+                shared.push(Event::Mouse(Input::Up { x, y }));
                 // SAFETY: releases the capture taken on button down.
                 let _ = unsafe { ReleaseCapture() };
             }
         }
         WM_CAPTURECHANGED => {
             if shared.pressed.replace(false) {
-                shared.push(Input::CaptureLost);
+                shared.push(Event::Mouse(Input::CaptureLost));
             }
+        }
+        WM_TIMER if wparam.0 == DRAG_TIMER => {
+            // Taken while it runs, so it cannot be entered twice.
+            if let Some(tick) = shared.tick.take() {
+                // SAFETY: `while_ticking` is still on the stack, so the closure
+                // is alive, and nothing else is using it.
+                unsafe { (*tick)() };
+                shared.tick.set(Some(tick));
+            }
+            return Some(LRESULT(0));
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => shared.relayout.set(true),
         WM_DPICHANGED => {
