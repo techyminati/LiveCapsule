@@ -17,7 +17,8 @@ const NOTCH: Notch = Notch {
     height: 32.0,
 };
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
-     volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic";
+     volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic \
+     titles meeting meetingsoon meetingcard update outputbattery";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -144,13 +145,38 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
             view.set_volume(volume(40, false), start);
             view.set_volume(volume(62, muted), start);
         }
-        "output" => {
+        "titles" => {
+            view.set_media(Some(track("babble")), start);
+            let mut next = track(state);
+            next.track_id = "next".into();
+            view.set_media(Some(next), start);
+        }
+        "meeting" | "meetingsoon" | "meetingcard" => {
+            let starts_at_ms = now_ms() + 8 * 60_000 - 1000;
+            let meeting = Meeting {
+                id: "standup".into(),
+                title: "Design standup".into(),
+                starts_at_ms,
+                ends_at_ms: starts_at_ms + 30 * 60_000,
+                link: Some("https://meet.google.com/abc".into()),
+            };
+            view.set_clock(start, now_ms());
+            view.set_meeting(Some(meeting), start);
+        }
+        "update" => {
+            let release = Release {
+                version: "1.2.0".into(),
+                url: String::new(),
+            };
+            view.set_release(Some(release), start);
+        }
+        "output" | "outputbattery" => {
             let output = |name: &str, kind, wireless| {
                 Some(AudioOutput {
                     name: name.into(),
                     kind,
                     wireless,
-                    battery: None,
+                    battery: (state == "outputbattery").then_some(80),
                 })
             };
             view.set_output(
@@ -172,10 +198,11 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
         "empty" => click(&mut view, start),
         _ => view.set_media(Some(track(state)), start),
     }
-    let settled = run(&mut view, 1000);
+    let long = matches!(state, "meeting" | "meetingcard");
+    let settled = run(&mut view, if long { 8000 } else { 1000 });
     if matches!(
         state,
-        "expanded" | "paused" | "expanding" | "longtitle" | "camera" | "timercard"
+        "expanded" | "paused" | "expanding" | "longtitle" | "camera" | "timercard" | "meetingcard"
     ) {
         click(&mut view, settled);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);

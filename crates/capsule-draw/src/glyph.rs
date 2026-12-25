@@ -29,6 +29,8 @@ pub enum Glyph {
     /// 16 x 16, the `fraction` (0 to 1) of a countdown that remains, over a
     /// faint full circle
     Ring { fraction: f32 },
+    /// 16 x 16, a calendar page
+    Calendar,
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -81,6 +83,10 @@ pub fn draw(
                 pb.line_to(-x, 5.6);
             }
             stroke(canvas, pb, 2.6, color, ts);
+            return;
+        }
+        Glyph::Calendar => {
+            calendar(canvas, color, ts);
             return;
         }
         Glyph::Ring { fraction } => {
@@ -234,6 +240,33 @@ fn headphones(canvas: &mut PixmapMut, color: Color, ts: Transform) {
         if let Some(path) = shape::continuous_rect(cup, 1.8) {
             shape::fill(canvas, &path, color, ts);
         }
+    }
+}
+
+fn calendar(canvas: &mut PixmapMut, color: Color, ts: Transform) {
+    let page = Rect::new(-6.9, -5.9, 13.8, 13.0);
+    if let Some(path) = shape::continuous_rect(page, 3.4) {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        let line = Stroke {
+            width: 1.7,
+            ..Stroke::default()
+        };
+        canvas.stroke_path(&path, &paint, &line, ts, None);
+    }
+    let head = Rect::new(-6.4, -5.4, 12.8, 3.9);
+    if let Some(path) = shape::continuous_rect(head, 1.6) {
+        shape::fill(canvas, &path, color, ts);
+    }
+    for x in [-3.6, 3.6] {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x, -7.6);
+        pb.line_to(x, -5.0);
+        stroke(canvas, pb, 1.7, color, ts);
+    }
+    let day = Rect::new(0.9, 1.6, 3.2, 3.2);
+    if let Some(path) = shape::continuous_rect(day, 0.9) {
+        shape::fill(canvas, &path, color, ts);
     }
 }
 

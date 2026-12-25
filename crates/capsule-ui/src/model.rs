@@ -5,7 +5,8 @@
 //! What the island should be showing, with every timer. No drawing here.
 
 use capsule_core::{
-    AudioOutput, MediaCommand, NowPlaying, OutputKind, PowerState, Privacy, Volume,
+    now_ms, AudioOutput, MediaCommand, Meeting, NowPlaying, OutputKind, PowerState, Privacy,
+    Release, Volume, MEETING_LATE_MS,
 };
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,13 @@ pub const LEAVE: Duration = Duration::from_millis(450);
 pub const TRACK_GAP: Duration = Duration::from_millis(700);
 /// How long paused music still counts as an activity, so that it can be resumed.
 pub const PAUSED: Duration = Duration::from_secs(10);
+/// How long a new song's title stays.
+pub const TITLES: Duration = Duration::from_secs(3);
+pub const MEETING: Duration = Duration::from_secs(6);
+pub const UPDATE: Duration = Duration::from_secs(6);
+/// How long before its start a meeting appears.
+pub const MEETING_SOON_MS: u64 = 10 * 60_000;
+const MINUTE_MS: u64 = 60_000;
 const LOW: [u8; 2] = [20, 10];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +43,9 @@ pub enum Alert {
     /// without starting a new alert.
     Volume,
     Output(OutputKind),
+    /// Read from [`Model::meeting`], so that the minutes count down.
+    Meeting,
+    Update,
     TimerDone,
 }
 
@@ -43,7 +54,7 @@ impl Alert {
     fn rank(self) -> u8 {
         match self {
             Alert::TimerDone => 2,
-            Alert::LowBattery(_) => 1,
+            Alert::LowBattery(_) | Alert::Meeting => 1,
             _ => 0,
         }
     }
@@ -53,11 +64,25 @@ impl Alert {
 pub enum Presentation {
     Idle,
     Compact,
+    /// Compact, with the title and artist of a song that just began.
+    Titles,
     Expanded,
     Alert(Alert),
     NotPlaying,
     Timer,
     TimerCard,
+    Meeting,
+    MeetingCard,
+}
+
+impl Presentation {
+    pub fn shows_music(self) -> bool {
+        matches!(self, Self::Compact | Self::Titles | Self::Expanded)
+    }
+
+    pub fn is_card(self) -> bool {
+        matches!(self, Self::Expanded | Self::TimerCard | Self::MeetingCard)
+    }
 }
 
 /// The card that is open.
@@ -65,6 +90,7 @@ pub enum Presentation {
 enum Card {
     Music,
     Timer,
+    Meeting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +140,15 @@ impl Timer {
     }
 }
 
+/// The next meeting, and what was already said about it.
+struct Upcoming {
+    meeting: Meeting,
+    said_soon: bool,
+    said_now: bool,
+    /// Joined, so there is nothing left to remind of.
+    joined: bool,
+}
+
 #[derive(Default)]
 pub struct Model {
     /// The last session seen. Kept after it ends so it can fade out.
@@ -136,6 +171,18 @@ pub struct Model {
     pub privacy: Privacy,
     pub scrub: Option<u64>,
     paused_since: Option<Instant>,
+    pub show_titles: bool,
+    /// The song changed, and nobody saw its title yet.
+    unseen: bool,
+    media_seen: bool,
+    titles_until: Option<Instant>,
+    upcoming: Option<Upcoming>,
+    /// The meeting is near enough to show.
+    due: bool,
+    pub release: Option<Release>,
+    /// What the wall clock read at some moment. Meetings follow it, because
+    /// `Instant` can stand still while the laptop sleeps.
+    clock: Option<(Instant, u64)>,
 }
 
 impl Model {
@@ -172,12 +219,18 @@ impl Model {
             Presentation::Expanded
         } else if self.card == Some(Card::Timer) {
             Presentation::TimerCard
+        } else if self.card == Some(Card::Meeting) {
+            Presentation::MeetingCard
         } else if let Some((alert, _)) = self.alert {
             Presentation::Alert(alert)
+        } else if self.live && self.show_titles && self.titles_until.is_some() {
+            Presentation::Titles
         } else if self.live {
             Presentation::Compact
         } else if self.timer.is_some() {
             Presentation::Timer
+        } else if self.due {
+            Presentation::Meeting
         } else if self.not_playing_until.is_some() {
             Presentation::NotPlaying
         } else {
@@ -187,7 +240,11 @@ impl Model {
 
     /// True when the timer sits in its own circle beside the music.
     pub fn minimal(&self) -> bool {
-        self.timer.is_some() && self.presentation() == Presentation::Compact
+        self.timer.is_some()
+            && matches!(
+                self.presentation(),
+                Presentation::Compact | Presentation::Titles
+            )
     }
 
     pub fn playing(&self) -> bool {
@@ -216,6 +273,10 @@ impl Model {
         if self.alert.is_some_and(|(_, t)| now >= t) {
             self.alert = None;
         }
+        self.follow_meeting(now);
+        if self.titles_until.is_some_and(|t| now >= t) {
+            self.titles_until = None;
+        }
         if self.not_playing_until.is_some_and(|t| now >= t) {
             self.not_playing_until = None;
         }
@@ -229,8 +290,10 @@ impl Model {
         self.leave_at = None;
     }
 
-    pub fn next_deadline(&self) -> Option<Instant> {
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         [
+            self.meeting_deadline(now),
+            self.titles_until,
             self.timer.and_then(|t| self.timer_end(t)),
             self.gap_until,
             self.alert.map(|(_, t)| t),
@@ -282,6 +345,133 @@ impl Model {
         }
     }
 
+    pub fn set_clock(&mut self, now: Instant, now_ms: u64) {
+        self.clock = Some((now, now_ms));
+    }
+
+    fn wall_ms(&self, now: Instant) -> u64 {
+        self.clock.map_or_else(now_ms, |(then, ms)| {
+            ms + now.saturating_duration_since(then).as_millis() as u64
+        })
+    }
+
+    pub fn set_meeting(&mut self, meeting: Option<Meeting>, now: Instant) {
+        let wall = self.wall_ms(now);
+        self.upcoming = meeting.map(|meeting| {
+            match self.upcoming.take() {
+                // The same one, perhaps with a new title or link.
+                Some(old)
+                    if old.meeting.id == meeting.id
+                        && old.meeting.starts_at_ms == meeting.starts_at_ms =>
+                {
+                    Upcoming { meeting, ..old }
+                }
+                _ => Upcoming {
+                    said_soon: false,
+                    said_now: meeting.starts_at_ms <= wall,
+                    joined: false,
+                    meeting,
+                },
+            }
+        });
+        self.follow_meeting(now);
+    }
+
+    fn follow_meeting(&mut self, now: Instant) {
+        let wall = self.wall_ms(now);
+        let mut news = false;
+        self.due = false;
+        if let Some(next) = self.upcoming.as_mut().filter(|u| !u.joined) {
+            let start = next.meeting.starts_at_ms;
+            let end = next.meeting.ends_at_ms.min(start + MEETING_LATE_MS);
+            self.due = wall + MEETING_SOON_MS >= start && wall < end;
+            if self.due {
+                news = !next.said_soon || wall >= start && !next.said_now;
+                next.said_soon = true;
+                next.said_now |= wall >= start;
+            }
+        }
+        if news {
+            self.raise(Alert::Meeting, now, MEETING);
+        } else if !self.due {
+            self.dismiss(|a| a == Alert::Meeting);
+            if self.card == Some(Card::Meeting) {
+                self.close();
+            }
+        }
+    }
+
+    /// When the minutes change, or the meeting comes near. Never far ahead:
+    /// the laptop may sleep in between.
+    fn meeting_deadline(&self, now: Instant) -> Option<Instant> {
+        let next = self.upcoming.as_ref().filter(|u| !u.joined)?;
+        let wall = self.wall_ms(now);
+        let start = next.meeting.starts_at_ms;
+        let end = next.meeting.ends_at_ms.min(start + MEETING_LATE_MS);
+        let change = if wall < start {
+            // Whole minutes before the start.
+            wall + ((start - wall - 1) % MINUTE_MS + 1)
+        } else if wall < end {
+            end.min(wall + MINUTE_MS - (wall - start) % MINUTE_MS)
+        } else {
+            return None;
+        };
+        Some(now + Duration::from_millis(change - wall))
+    }
+
+    /// The meeting on show, or about to be.
+    pub fn meeting(&self) -> Option<&Meeting> {
+        self.upcoming
+            .as_ref()
+            .filter(|_| self.due)
+            .map(|u| &u.meeting)
+    }
+
+    /// Minutes until the meeting starts, rounded up. Negative once it has
+    /// been going for that long.
+    pub fn meeting_minutes(&self, now: Instant) -> i64 {
+        let wall = self.wall_ms(now);
+        self.meeting().map_or(0, |m| {
+            if wall < m.starts_at_ms {
+                (m.starts_at_ms - wall).div_ceil(MINUTE_MS) as i64
+            } else {
+                -(((wall - m.starts_at_ms) / MINUTE_MS) as i64)
+            }
+        })
+    }
+
+    /// Returns the call's address, and puts the meeting away.
+    pub fn join_meeting(&mut self) -> Option<String> {
+        let link = self.meeting()?.link.clone()?;
+        if let Some(next) = &mut self.upcoming {
+            next.joined = true;
+        }
+        self.due = false;
+        self.dismiss(|a| a == Alert::Meeting);
+        if self.card == Some(Card::Meeting) {
+            self.close();
+        }
+        Some(link)
+    }
+
+    pub fn set_release(&mut self, release: Option<Release>, now: Instant) {
+        if release == self.release {
+            return;
+        }
+        self.release = release;
+        if self.release.is_some() {
+            self.raise(Alert::Update, now, UPDATE);
+        } else {
+            self.dismiss(|a| a == Alert::Update);
+        }
+    }
+
+    /// Returns the page of the new version, and puts the notice away.
+    pub fn open_release(&mut self) -> Option<String> {
+        self.dismiss(|a| a == Alert::Update);
+        self.release.as_ref().map(|r| r.url.clone())
+    }
+
     /// A click on the circle beside the pill.
     pub fn open_timer(&mut self) {
         if self.timer.is_some() {
@@ -291,8 +481,20 @@ impl Model {
     }
 
     pub fn set_media(&mut self, media: Option<NowPlaying>, now: Instant) {
+        // What was already on when the app started is not news.
+        let first = !std::mem::replace(&mut self.media_seen, true);
         match media {
             Some(next) => {
+                let same = self
+                    .media
+                    .as_ref()
+                    .is_some_and(|m| m.track_id == next.track_id && m.title == next.title);
+                if !first && !next.title.is_empty() && !(same && self.live) {
+                    self.unseen = true;
+                }
+                if next.playing && std::mem::take(&mut self.unseen) {
+                    self.titles_until = Some(now + TITLES);
+                }
                 if self
                     .media
                     .as_ref()
@@ -368,8 +570,16 @@ impl Model {
     pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
         let first = !std::mem::replace(&mut self.output_seen, true);
         let Some(output) = output else { return };
-        if self.output.as_ref() == Some(&output) {
-            return;
+        if let Some(old) = &mut self.output {
+            if (&old.name, old.kind, old.wireless) == (&output.name, output.kind, output.wireless) {
+                let news = old.battery.is_none() && output.battery.is_some();
+                *old = output;
+                // Long enough to read what just appeared.
+                if let Some((Alert::Output(_), until)) = self.alert.as_mut().filter(|_| news) {
+                    *until = (*until).max(now + VOLUME);
+                }
+                return;
+            }
         }
         let kind = output.kind;
         let worth_saying = kind == OutputKind::Headphones || output.wireless;
@@ -404,14 +614,23 @@ impl Model {
     pub fn click_pill(&mut self, now: Instant) {
         if matches!(self.alert, Some((Alert::TimerDone, _))) {
             self.alert = None;
+        } else if self.due && matches!(self.alert, Some((Alert::Meeting, _))) {
+            self.open_meeting();
         } else if self.live {
             self.card = Some(Card::Music);
             self.alert = None;
         } else if self.timer.is_some() {
             self.open_timer();
+        } else if self.due {
+            self.open_meeting();
         } else if self.alert.is_none() {
             self.not_playing_until = Some(now + NOT_PLAYING);
         }
+    }
+
+    fn open_meeting(&mut self) {
+        self.card = Some(Card::Meeting);
+        self.alert = None;
     }
 
     pub fn pointer_inside(&mut self, inside: bool, now: Instant) {
@@ -626,12 +845,12 @@ pub(crate) mod tests {
         assert_eq!(timer.next_change(now + ms(1000)), Some(now + ms(2000)));
 
         model.toggle_timer(now + ms(10_500));
-        assert_eq!(model.next_deadline(), None);
+        assert_eq!(model.next_deadline(now), None);
         model.tick(now + ms(900_000));
         assert_eq!(shown(&model, now + ms(900_000)), Some(290));
         model.toggle_timer(now + ms(900_000));
         let end = now + ms(900_000 + 289_500);
-        assert_eq!(model.next_deadline(), Some(end));
+        assert_eq!(model.next_deadline(now), Some(end));
 
         model.tick(end);
         assert!(model.timer.is_none());
@@ -662,7 +881,7 @@ pub(crate) mod tests {
         model.open_timer();
         model.cancel_timer();
         assert_eq!(model.presentation(), Presentation::Idle);
-        assert_eq!(model.next_deadline(), None);
+        assert_eq!(model.next_deadline(now), None);
     }
 
     #[test]

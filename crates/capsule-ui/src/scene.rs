@@ -5,7 +5,7 @@
 //! Layout and drawing. Takes a finished description of one frame.
 
 use crate::model::Alert;
-use capsule_core::{Canvas, Notch, NowPlaying, OutputKind, Rect, Volume, WINDOW_WIDTH};
+use capsule_core::{Canvas, Meeting, Notch, NowPlaying, OutputKind, Rect, Volume, WINDOW_WIDTH};
 use capsule_draw::{
     artwork::Artwork,
     glyph::{self, Glyph},
@@ -28,11 +28,19 @@ pub const PROGRESS_RIGHT: f32 = EXPANDED.0 - 58.0;
 pub const PROGRESS_Y: f32 = 92.0;
 pub const TITLE_LEFT: f32 = 82.0;
 pub const TITLE_RIGHT: f32 = 258.0;
-const TIMER_HEIGHT: f32 = 84.0;
+/// The cards of the timer and the meeting.
+const SHORT_HEIGHT: f32 = 84.0;
 /// The timer card's round buttons.
 pub const PAUSE: (f32, f32) = (39.0, 42.0);
 pub const CANCEL: (f32, f32) = (93.0, 42.0);
 pub const BUTTON_RADIUS: f32 = 22.0;
+/// The meeting card's button.
+pub const JOIN: (f32, f32) = (257.0, 42.0);
+pub const JOIN_SIZE: (f32, f32) = (64.0, 34.0);
+/// What the artwork and the waveform take from a pill with titles.
+const TITLES_LEFT: f32 = 36.0;
+const TITLES_RIGHT: f32 = 35.0;
+const TITLES_GAP: f32 = 6.0;
 /// The circle beside the pill, and the gap between them.
 pub const BUBBLE: f32 = 30.0;
 pub const BUBBLE_GAP: f32 = 6.0;
@@ -75,13 +83,24 @@ impl Stage {
         })
     }
 
-    /// The alert for a connected output. A floating pill widens a little for
-    /// the device's name; one beside a housing has no more room to give.
-    pub fn output_alert(&self, name_width: f32) -> (f32, f32) {
+    /// An alert that names something. A floating pill widens a little for it;
+    /// one beside a housing has no more room to give.
+    pub fn wide_alert(&self, wanted: f32) -> (f32, f32) {
         let (width, height) = self.alert();
         match self.notch {
             Some(_) => (width, height),
-            None => ((name_width + 134.0).clamp(width, 250.0), height),
+            None => (wanted.clamp(width, 250.0), height),
+        }
+    }
+
+    /// Compact, with a title and artist that are `text` wide side by side.
+    pub fn titles(&self, text: f32) -> (f32, f32) {
+        match self.notch {
+            Some(_) => self.alert(),
+            None => (
+                (text + TITLES_LEFT + TITLES_RIGHT).clamp(self.compact().0, 300.0),
+                self.rest(),
+            ),
         }
     }
 
@@ -94,8 +113,8 @@ impl Stage {
         (EXPANDED.0, EXPANDED.1 + self.drop())
     }
 
-    pub fn timer_card(&self) -> (f32, f32) {
-        (EXPANDED.0, TIMER_HEIGHT + self.drop())
+    pub fn short_card(&self) -> (f32, f32) {
+        (EXPANDED.0, SHORT_HEIGHT + self.drop())
     }
 
     /// A pill holding only the timer. It widens for a count in hours, and
@@ -188,11 +207,22 @@ pub struct Frame<'a> {
     /// The volume bar's animated value, 0 to 100.
     pub level: f32,
     pub output_name: &'a str,
+    pub output_battery: Option<u8>,
+    /// Of the newer release.
+    pub version: &'a str,
+    pub titles_alpha: f32,
+    /// The settled size of a pill with titles.
+    pub titles_size: (f32, f32),
+    pub meeting: Option<&'a Meeting>,
+    /// Until the meeting starts; negative after.
+    pub minutes: i64,
+    pub meeting_alpha: f32,
+    pub meeting_card_alpha: f32,
     pub dot: Color,
     pub dot_alpha: f32,
     pub note_alpha: f32,
-    /// The open card, or the last one, is the timer's.
-    pub timer_card: bool,
+    /// The open card, or the last one, is one of the short ones.
+    pub short_card: bool,
     pub countdown: Countdown,
     pub timer_alpha: f32,
     pub timer_card_alpha: f32,
@@ -224,6 +254,7 @@ pub enum Control {
     Bubble,
     Pause,
     Cancel,
+    Join,
 }
 
 pub struct Painter {
@@ -287,6 +318,18 @@ fn fill_rect(canvas: &mut PixmapMut, rect: Rect, radius: f32, color: Color, ts: 
     if let Some(path) = shape::continuous_rect(rect, radius) {
         shape::fill(canvas, &path, color, ts);
     }
+}
+
+fn blue() -> Color {
+    Color::from_rgba8(0x0a, 0x84, 0xff, 255)
+}
+
+fn green() -> Color {
+    Color::from_rgba8(0x30, 0xd1, 0x58, 255)
+}
+
+fn red() -> Color {
+    Color::from_rgba8(0xff, 0x45, 0x3a, 255)
 }
 
 fn orange() -> Color {
@@ -355,8 +398,8 @@ impl Painter {
         let (width, scale) = (canvas.width, canvas.scale);
         let stage = frame.stage;
         let shape = stage.shape((frame.width, frame.height));
-        let full = if frame.timer_card {
-            stage.timer_card().1
+        let full = if frame.short_card {
+            stage.short_card().1
         } else {
             stage.expanded().1
         };
@@ -410,6 +453,7 @@ impl Painter {
         // From ten minutes up, the digits reach the lens.
         let long = frame.timer_alpha >= 0.5 && frame.countdown.seconds >= 600;
         let covered = long
+            || frame.titles_alpha >= 0.5
             || frame.alert_alpha >= 0.5
                 && matches!(
                     frame.alert,
@@ -420,6 +464,7 @@ impl Painter {
                             | Alert::Charging(100)
                             | Alert::OnBattery(100)
                             | Alert::TimerDone
+                            | Alert::Meeting
                     )
                 );
         // An island on its way in or out can be too small for it.
@@ -438,9 +483,10 @@ impl Painter {
         // The travelling artwork stays above content that is still arriving.
         self.card(&mut target, frame, &path, ts);
         // The artwork does not travel into the timer's card.
-        let travel = if frame.timer_card { 0.0 } else { grown };
+        let travel = if frame.short_card { 0.0 } else { grown };
         self.shared(&mut target, frame, shape, travel, &path, ts);
         self.timer_card(&mut target, frame, &path, ts);
+        self.meeting_card(&mut target, frame, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
         indicator(&mut target, frame, shape, grown, ts);
     }
@@ -634,6 +680,70 @@ impl Painter {
         });
     }
 
+    fn meeting_card(
+        &mut self,
+        canvas: &mut PixmapMut,
+        frame: &Frame<'_>,
+        clip: &Path,
+        ts: Transform,
+    ) {
+        let alpha = frame.meeting_card_alpha;
+        let Some(meeting) = frame.meeting.filter(|_| alpha > 0.001) else {
+            return;
+        };
+        let (blur, zoom) = arriving(frame, alpha, ts);
+        let (x, y) = frame.stage.card();
+        let inner = ts
+            .pre_translate(WINDOW_WIDTH / 2.0, y)
+            .pre_scale(zoom, zoom)
+            .pre_translate(-WINDOW_WIDTH / 2.0, -y);
+        self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+            let mut right = x + EXPANDED.0 - 22.0;
+            if meeting.link.is_some() {
+                let on = frame.pressed == Some(Control::Join);
+                let size = if on { frame.press } else { 1.0 };
+                let (width, height) = (JOIN_SIZE.0 * size, JOIN_SIZE.1 * size);
+                let (cx, cy) = (x + JOIN.0, y + JOIN.1);
+                let button = Rect::new(cx - width / 2.0, cy - height / 2.0, width, height);
+                let bright = frame.hover == Some(Control::Join);
+                let back = with_alpha(green(), if bright { 1.0 } else { 0.9 });
+                fill_rect(layer, button, height / 2.0, back, inner);
+                let word = style(14.5 * size, 600, Color::BLACK);
+                let start = cx - text.measure("Join", &word) / 2.0;
+                text.draw(layer, "Join", &word, start, cy, None, inner);
+                right = x + JOIN.0 - JOIN_SIZE.0 / 2.0 - 12.0;
+            }
+            let when = match frame.minutes {
+                0 => "Starting now".to_string(),
+                m if m > 0 => format!("In {m} min"),
+                m => format!("Started {} min ago", -m),
+            };
+            let left = x + 22.0;
+            for (value, style, middle) in [
+                (meeting.title.as_str(), title_style(), 33.0),
+                (when.as_str(), style(13.0, 400, gray(0x98)), 52.5),
+            ] {
+                let long = text.measure(value, &style) > right - left;
+                let clip = Clip {
+                    left,
+                    right,
+                    fade_left: 0.0,
+                    fade_right: if long { 18.0 } else { 0.0 },
+                };
+                text.draw(layer, value, &style, left, y + middle, Some(clip), inner);
+            }
+        });
+    }
+
+    /// Points that a title and artist take up side by side.
+    pub fn titles_width(&mut self, track: &Track<'_>) -> f32 {
+        let title = self.text.measure(track.title, &alert_style(Color::WHITE));
+        if track.artist.is_empty() {
+            return title;
+        }
+        title + TITLES_GAP + self.text.measure(track.artist, &quiet_style())
+    }
+
     fn activities(
         &mut self,
         canvas: &mut PixmapMut,
@@ -643,6 +753,36 @@ impl Painter {
         ts: Transform,
     ) {
         let middle = shape.y + shape.height / 2.0;
+        if frame.titles_alpha > 0.001 {
+            let alpha = frame.titles_alpha;
+            let (blur, _) = arriving(frame, alpha, ts);
+            let settled = frame.stage.shape(frame.titles_size);
+            self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+                if let Some(old) = &frame.previous_track {
+                    side_by_side(text, layer, frame, old, 1.0 - frame.swap, settled, ts);
+                }
+                side_by_side(text, layer, frame, &frame.track, frame.swap, settled, ts);
+            });
+        }
+        if frame.meeting_alpha > 0.001 {
+            let alpha = frame.meeting_alpha;
+            let (blur, _) = arriving(frame, alpha, ts);
+            self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+                let at = (shape.x + 19.0, middle);
+                glyph::draw(layer, Glyph::Calendar, at, 0.94, blue(), ts);
+                let digits = Style {
+                    tabular: true,
+                    ..alert_style(Color::WHITE)
+                };
+                let value = match frame.minutes {
+                    m if m > 0 => format!("{m}m"),
+                    _ => "Now".to_string(),
+                };
+                let end = shape.x + shape.width - 12.0 - 2.0 * frame.dot_alpha;
+                let start = end - text.measure(&value, &digits);
+                text.draw(layer, &value, &digits, start, middle, None, ts);
+            });
+        }
         if frame.timer_alpha > 0.001 {
             let alpha = frame.timer_alpha;
             let (blur, _) = arriving(frame, alpha, ts);
@@ -709,6 +849,54 @@ fn arriving(frame: &Frame<'_>, alpha: f32, ts: Transform) -> (f32, f32) {
 
 const PADDING: f32 = 14.0;
 
+fn quiet_style() -> Style {
+    style(12.5, 400, gray(0x8e))
+}
+
+/// Title and artist between the artwork and the waveform. Beside a housing
+/// the title goes on its left and the artist on its right.
+fn side_by_side(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    frame: &Frame<'_>,
+    track: &Track<'_>,
+    alpha: f32,
+    pill: Rect,
+    ts: Transform,
+) {
+    let middle = pill.y + pill.height / 2.0;
+    let left = pill.x + TITLES_LEFT;
+    let right = pill.x + pill.width - TITLES_RIGHT - 3.0 * frame.dot_alpha;
+    let mut title = alert_style(Color::WHITE);
+    let mut artist = quiet_style();
+    title.color = with_alpha(title.color, alpha);
+    artist.color = with_alpha(artist.color, alpha);
+    let mut line = |value: &str, style: &Style, (from, to): (f32, f32), start: f32| {
+        let long = start + text.measure(value, style) > to + 0.5;
+        let clip = Clip {
+            left: from,
+            right: to,
+            fade_left: 0.0,
+            fade_right: if long { 16.0 } else { 0.0 },
+        };
+        text.draw(canvas, value, style, start, middle, Some(clip), ts);
+        start + text.measure(value, style)
+    };
+    if let Some(n) = frame.stage.notch {
+        let (near, far) = (
+            (WINDOW_WIDTH - n.width) / 2.0,
+            (WINDOW_WIDTH + n.width) / 2.0,
+        );
+        line(track.title, &title, (left, near - 6.0), left);
+        line(track.artist, &artist, (far + 8.0, right), far + 8.0);
+        return;
+    }
+    let end = line(track.title, &title, (left, right), left) + TITLES_GAP;
+    if end < right {
+        line(track.artist, &artist, (end, right), end);
+    }
+}
+
 fn alert_content(
     text: &mut TextEngine,
     canvas: &mut PixmapMut,
@@ -718,14 +906,54 @@ fn alert_content(
     ts: Transform,
 ) {
     let (left, right) = (pill.x + PADDING, pill.x + pill.width - PADDING);
-    let green = Color::from_rgba8(0x30, 0xd1, 0x58, 255);
-    let red = Color::from_rgba8(0xff, 0x45, 0x3a, 255);
+    let (green, red) = (green(), red());
     let label = alert_style;
     let (words, percent, words_color, color) = match alert {
         Alert::Charging(p) => ("Charging", p, Color::WHITE, green),
         Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE, red),
         Alert::OnBattery(p) => ("On Battery", p, Color::WHITE, Color::WHITE),
         Alert::FullyCharged => ("Fully Charged", 100, green, green),
+        Alert::Update => {
+            let white = label(Color::WHITE);
+            text.draw(canvas, "New Version", &white, left, middle, None, ts);
+            let blue = label(blue());
+            let start = right - text.measure(frame.version, &blue);
+            text.draw(canvas, frame.version, &blue, start, middle, None, ts);
+            return;
+        }
+        Alert::Meeting => {
+            glyph::draw(
+                canvas,
+                Glyph::Calendar,
+                (left + 8.0, middle),
+                0.94,
+                blue(),
+                ts,
+            );
+            let when = match frame.minutes {
+                m if m > 0 => format!("in {m} min"),
+                _ => "Now".to_string(),
+            };
+            let quiet = quiet_style();
+            let end = right - text.measure(&when, &quiet);
+            text.draw(canvas, &when, &quiet, end, middle, None, ts);
+            let title = frame.meeting.map_or("", |m| m.title.as_str());
+            let start = left + 16.0 + 8.0;
+            let limit = match frame.stage.notch {
+                Some(n) => (WINDOW_WIDTH - n.width) / 2.0 - 6.0,
+                None => end - 8.0,
+            };
+            let white = label(Color::WHITE);
+            let long = text.measure(title, &white) > limit - start;
+            let clip = Clip {
+                left: start,
+                right: limit,
+                fade_left: 0.0,
+                fade_right: if long { 16.0 } else { 0.0 },
+            };
+            text.draw(canvas, title, &white, start, middle, Some(clip), ts);
+            return;
+        }
         Alert::TimerDone => {
             let ring = Glyph::Ring { fraction: 1.0 };
             glyph::draw(canvas, ring, (left + 9.0, middle), 1.0, orange(), ts);
@@ -768,9 +996,18 @@ fn alert_content(
                 }
             };
             glyph::draw(canvas, icon, (left + 9.0, middle), 1.0, Color::WHITE, ts);
-            let quiet = style(12.5, 400, gray(0x8e));
-            let connected = right - text.measure("Connected", &quiet);
-            text.draw(canvas, "Connected", &quiet, connected, middle, None, ts);
+            let connected = match frame.output_battery {
+                Some(percent) => {
+                    let color = if percent <= 20 { red } else { Color::WHITE };
+                    charge(text, canvas, percent, color, (right, middle), ts)
+                }
+                None => {
+                    let quiet = quiet_style();
+                    let start = right - text.measure("Connected", &quiet);
+                    text.draw(canvas, "Connected", &quiet, start, middle, None, ts);
+                    start
+                }
+            };
             let white = label(Color::WHITE);
             let start = left + 18.0 + 8.0;
             let limit = match frame.stage.notch {
@@ -800,15 +1037,28 @@ fn alert_content(
         }
     };
     text.draw(canvas, words, &label(words_color), left, middle, None, ts);
+    charge(text, canvas, percent, color, (right, middle), ts);
+}
+
+/// A battery and its percentage, ending at `right`. Returns where it starts.
+fn charge(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    percent: u8,
+    color: Color,
+    (right, middle): (f32, f32),
+    ts: Transform,
+) -> f32 {
     let center = (right - 12.5, middle);
     glyph::draw(canvas, Glyph::Battery { percent }, center, 1.0, color, ts);
     let value = format!("{percent}%");
     let tinted = Style {
         tabular: true,
-        ..label(color)
+        ..alert_style(color)
     };
     let x = center.0 - 12.5 - 6.0 - text.measure(&value, &tinted);
     text.draw(canvas, &value, &tinted, x, middle, None, ts);
+    x
 }
 
 /// The microphone or camera dot: at the right end of a pill, and at the top
@@ -958,7 +1208,7 @@ mod tests {
         for stage in [Stage::default(), NOTCHED] {
             let full = stage.expanded();
             assert_eq!(stage.radius(full, full.1), EXPANDED_RADIUS);
-            let timer = stage.timer_card();
+            let timer = stage.short_card();
             assert_eq!(stage.radius(timer, timer.1), EXPANDED_RADIUS);
         }
         assert_eq!(Stage::default().radius((118.0, 30.0), 164.0), 15.0);
