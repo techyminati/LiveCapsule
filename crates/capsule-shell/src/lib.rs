@@ -8,6 +8,7 @@
 pub mod autostart;
 pub mod instance;
 pub mod motion;
+pub mod open;
 mod paths;
 pub mod settings;
 pub mod tray;

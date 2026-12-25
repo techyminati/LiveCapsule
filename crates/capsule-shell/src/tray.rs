@@ -7,6 +7,7 @@
 //! The menu layout and the state rules live here as plain data so both
 //! backends and the tests share them. The icon is drawn in code.
 
+use capsule_core::{Display, Settings};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,9 +18,18 @@ pub enum TrayAction {
     /// Minutes.
     StartTimer(u32),
     CancelTimer,
+    JoinMeeting,
     ToggleIsland,
+    ShowOn(Display),
     ToggleHideWhenIdle,
+    ToggleHideInFullscreen,
+    ToggleSongTitles,
     ToggleLens,
+    ToggleMeetings,
+    /// Not on macOS, which has its own calendar to ask.
+    SetCalendarLink,
+    ToggleUpdates,
+    GetUpdate,
     ToggleOpenAtLogin,
     Quit,
 }
@@ -30,32 +40,19 @@ pub struct TrayState {
     pub playing: bool,
     pub can_next: bool,
     pub can_previous: bool,
-    pub show_island: bool,
-    pub hide_when_idle: bool,
-    pub show_lens: bool,
+    pub settings: Settings,
     pub open_at_login: bool,
     pub has_timer: bool,
+    /// A meeting with a video call is about to start.
+    pub can_join: bool,
+    pub has_update: bool,
 }
 
-/// Timer lengths in minutes with their menu labels. Both backends build the
-/// Start Timer submenu from this list, so they cannot drift apart.
-const TIMER_DURATIONS: &[(u32, &str)] = &[
-    (1, "1 Minute"),
-    (3, "3 Minutes"),
-    (5, "5 Minutes"),
-    (10, "10 Minutes"),
-    (15, "15 Minutes"),
-    (25, "25 Minutes"),
-    (45, "45 Minutes"),
-    (60, "1 Hour"),
-];
-
-/// One line of the menu, top to bottom.
+/// One line of a menu, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Item(TrayAction, &'static str),
-    /// The Start Timer submenu, built from `TIMER_DURATIONS`.
-    TimerSubmenu,
+    Submenu(&'static str, &'static [Entry]),
     /// The app's name and version, which cannot be clicked.
     Version,
     Separator,
@@ -68,17 +65,61 @@ const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::Next, "Next Track"),
     Entry::Item(TrayAction::Previous, "Previous Track"),
     Entry::Separator,
-    Entry::TimerSubmenu,
+    Entry::Submenu("Start Timer", TIMERS),
     Entry::Item(TrayAction::CancelTimer, "Cancel Timer"),
+    Entry::Item(TrayAction::JoinMeeting, "Join Meeting"),
     Entry::Separator,
     Entry::Item(TrayAction::ToggleIsland, "Show Island"),
-    Entry::Item(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
-    Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
-    Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
+    Entry::Submenu("Show On", DISPLAYS),
+    Entry::Submenu("Options", OPTIONS),
     Entry::Separator,
     Entry::Version,
+    Entry::Item(TrayAction::GetUpdate, "Get the New Version"),
     Entry::Item(TrayAction::Quit, "Quit LiveCapsule"),
 ];
+
+const TIMERS: &[Entry] = &[
+    Entry::Item(TrayAction::StartTimer(1), "1 Minute"),
+    Entry::Item(TrayAction::StartTimer(3), "3 Minutes"),
+    Entry::Item(TrayAction::StartTimer(5), "5 Minutes"),
+    Entry::Item(TrayAction::StartTimer(10), "10 Minutes"),
+    Entry::Item(TrayAction::StartTimer(15), "15 Minutes"),
+    Entry::Item(TrayAction::StartTimer(25), "25 Minutes"),
+    Entry::Item(TrayAction::StartTimer(45), "45 Minutes"),
+    Entry::Item(TrayAction::StartTimer(60), "1 Hour"),
+];
+
+const DISPLAYS: &[Entry] = &[
+    Entry::Item(TrayAction::ShowOn(Display::Main), "Main Display"),
+    Entry::Item(TrayAction::ShowOn(Display::Pointer), "Display with Pointer"),
+];
+
+const OPTIONS: &[Entry] = &[
+    Entry::Item(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
+    Entry::Item(TrayAction::ToggleHideInFullscreen, "Hide in Fullscreen"),
+    Entry::Item(TrayAction::ToggleSongTitles, "Show Song Titles"),
+    Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
+    Entry::Separator,
+    Entry::Item(TrayAction::ToggleMeetings, "Show Meetings"),
+    #[cfg(not(target_os = "macos"))]
+    Entry::Item(TrayAction::SetCalendarLink, "Set Calendar Link\u{2026}"),
+    Entry::Separator,
+    Entry::Item(TrayAction::ToggleUpdates, "Check for Updates"),
+    Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
+];
+
+/// Every item of a menu and its submenus.
+#[cfg(any(target_os = "macos", windows, test))]
+fn actions(entries: &'static [Entry]) -> Vec<TrayAction> {
+    entries
+        .iter()
+        .flat_map(|entry| match entry {
+            Entry::Item(action, _) => vec![*action],
+            Entry::Submenu(_, inside) => actions(inside),
+            Entry::Version | Entry::Separator => Vec::new(),
+        })
+        .collect()
+}
 
 /// Icon edge in physical pixels. The menu bar and status area scale it.
 const ICON_SIZE: usize = 36;
@@ -91,9 +132,18 @@ fn id(action: TrayAction) -> String {
         TrayAction::Previous => "previous".into(),
         TrayAction::StartTimer(minutes) => format!("timer-{minutes}"),
         TrayAction::CancelTimer => "cancel-timer".into(),
+        TrayAction::JoinMeeting => "join".into(),
         TrayAction::ToggleIsland => "island".into(),
+        TrayAction::ShowOn(Display::Main) => "display-main".into(),
+        TrayAction::ShowOn(Display::Pointer) => "display-pointer".into(),
         TrayAction::ToggleHideWhenIdle => "hide_when_idle".into(),
+        TrayAction::ToggleHideInFullscreen => "hide_in_fullscreen".into(),
+        TrayAction::ToggleSongTitles => "song_titles".into(),
         TrayAction::ToggleLens => "lens".into(),
+        TrayAction::ToggleMeetings => "meetings".into(),
+        TrayAction::SetCalendarLink => "calendar_link".into(),
+        TrayAction::ToggleUpdates => "updates".into(),
+        TrayAction::GetUpdate => "get_update".into(),
         TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
         TrayAction::Quit => "quit".into(),
     }
@@ -103,39 +153,31 @@ fn id(action: TrayAction) -> String {
 /// (not a listed duration) maps to `None`.
 #[cfg(any(target_os = "macos", windows, test))]
 fn action_for_id(id: &str) -> Option<TrayAction> {
-    [
-        TrayAction::PlayPause,
-        TrayAction::Next,
-        TrayAction::Previous,
-        TrayAction::CancelTimer,
-        TrayAction::ToggleIsland,
-        TrayAction::ToggleHideWhenIdle,
-        TrayAction::ToggleLens,
-        TrayAction::ToggleOpenAtLogin,
-        TrayAction::Quit,
-    ]
-    .into_iter()
-    .chain(
-        TIMER_DURATIONS
-            .iter()
-            .map(|&(minutes, _)| TrayAction::StartTimer(minutes)),
-    )
-    .find(|action| self::id(*action) == id)
+    actions(ENTRIES)
+        .into_iter()
+        .find(|action| self::id(*action) == id)
 }
 
 /// Transport items need a session, and Next and Previous need their flags.
-/// Cancel Timer needs a running timer; the other timer item is always on.
-/// Hide When Idle means nothing while the island is off altogether.
+/// What shapes the island means nothing while it is off altogether.
 fn enabled(action: TrayAction, state: &TrayState) -> bool {
     match action {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
         TrayAction::Previous => state.has_media && state.can_previous,
         TrayAction::CancelTimer => state.has_timer,
-        TrayAction::ToggleHideWhenIdle => state.show_island,
+        TrayAction::JoinMeeting => state.can_join,
+        TrayAction::SetCalendarLink => state.settings.show_meetings,
+        TrayAction::GetUpdate => state.has_update,
+        TrayAction::ShowOn(_)
+        | TrayAction::ToggleHideWhenIdle
+        | TrayAction::ToggleHideInFullscreen
+        | TrayAction::ToggleSongTitles
+        | TrayAction::ToggleLens => state.settings.show_island,
         TrayAction::StartTimer(_)
         | TrayAction::ToggleIsland
-        | TrayAction::ToggleLens
+        | TrayAction::ToggleMeetings
+        | TrayAction::ToggleUpdates
         | TrayAction::ToggleOpenAtLogin
         | TrayAction::Quit => true,
     }
@@ -143,16 +185,25 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
 
 /// The check mark of a toggle, or `None` for an ordinary item.
 fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
+    let settings = &state.settings;
     match action {
-        TrayAction::ToggleIsland => Some(state.show_island),
-        TrayAction::ToggleHideWhenIdle => Some(state.hide_when_idle),
-        TrayAction::ToggleLens => Some(state.show_lens),
+        TrayAction::ToggleIsland => Some(settings.show_island),
+        TrayAction::ShowOn(display) => Some(settings.display == display),
+        TrayAction::ToggleHideWhenIdle => Some(settings.hide_when_idle),
+        TrayAction::ToggleHideInFullscreen => Some(settings.hide_in_fullscreen),
+        TrayAction::ToggleSongTitles => Some(settings.show_song_titles),
+        TrayAction::ToggleLens => Some(settings.show_lens),
+        TrayAction::ToggleMeetings => Some(settings.show_meetings),
+        TrayAction::ToggleUpdates => Some(settings.check_for_updates),
         TrayAction::ToggleOpenAtLogin => Some(state.open_at_login),
         TrayAction::PlayPause
         | TrayAction::Next
         | TrayAction::Previous
         | TrayAction::StartTimer(_)
         | TrayAction::CancelTimer
+        | TrayAction::JoinMeeting
+        | TrayAction::SetCalendarLink
+        | TrayAction::GetUpdate
         | TrayAction::Quit => None,
     }
 }
@@ -257,7 +308,7 @@ impl Tray {
         if self.last == Some(state) && self.in_sync(&state) {
             return;
         }
-        for kind in self.menu.items() {
+        for kind in items(self.menu.items()) {
             apply(&kind, &state);
         }
         self.last = Some(state);
@@ -275,44 +326,54 @@ impl Tray {
     }
 }
 
+/// The items of a menu and its submenus.
+#[cfg(any(target_os = "macos", windows))]
+fn items(kinds: Vec<tray_icon::menu::MenuItemKind>) -> Vec<tray_icon::menu::MenuItemKind> {
+    use tray_icon::menu::MenuItemKind;
+    kinds
+        .into_iter()
+        .flat_map(|kind| match kind {
+            MenuItemKind::Submenu(submenu) => items(submenu.items()),
+            other => vec![other],
+        })
+        .collect()
+}
+
 #[cfg(any(target_os = "macos", windows))]
 fn build_menu(state: &TrayState) -> Result<tray_icon::menu::Menu, String> {
-    use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-
-    let menu = Menu::new();
+    let menu = tray_icon::menu::Menu::new();
     for entry in ENTRIES {
-        let item: Box<dyn IsMenuItem> = match *entry {
-            Entry::Separator => Box::new(PredefinedMenuItem::separator()),
-            Entry::Version => Box::new(MenuItem::new(VERSION, false, None)),
-            Entry::TimerSubmenu => {
-                let submenu = Submenu::new("Start Timer", true);
-                for &(minutes, label) in TIMER_DURATIONS {
-                    let action = TrayAction::StartTimer(minutes);
-                    submenu
-                        .append(&MenuItem::with_id(id(action), label, true, None))
-                        .map_err(|e| e.to_string())?;
-                }
-                Box::new(submenu)
-            }
-            Entry::Item(action, label) => match checked(action, state) {
-                Some(on) => Box::new(CheckMenuItem::with_id(
-                    id(action),
-                    label,
-                    enabled(action, state),
-                    on,
-                    None,
-                )),
-                None => Box::new(MenuItem::with_id(
-                    id(action),
-                    label,
-                    enabled(action, state),
-                    None,
-                )),
-            },
-        };
+        let item = build_item(entry, state)?;
         menu.append(item.as_ref()).map_err(|e| e.to_string())?;
     }
     Ok(menu)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn build_item(
+    entry: &Entry,
+    state: &TrayState,
+) -> Result<Box<dyn tray_icon::menu::IsMenuItem>, String> {
+    use tray_icon::menu::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
+    Ok(match *entry {
+        Entry::Separator => Box::new(PredefinedMenuItem::separator()),
+        Entry::Version => Box::new(MenuItem::new(VERSION, false, None)),
+        Entry::Submenu(label, inside) => {
+            let submenu = Submenu::new(label, true);
+            for entry in inside {
+                let item = build_item(entry, state)?;
+                submenu.append(item.as_ref()).map_err(|e| e.to_string())?;
+            }
+            Box::new(submenu)
+        }
+        Entry::Item(action, label) => {
+            let enabled = enabled(action, state);
+            match checked(action, state) {
+                Some(on) => Box::new(CheckMenuItem::with_id(id(action), label, enabled, on, None)),
+                None => Box::new(MenuItem::with_id(id(action), label, enabled, None)),
+            }
+        }
+    })
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -394,63 +455,58 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        self.build(ENTRIES)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxTray {
+    fn build(&self, entries: &[Entry]) -> Vec<ksni::MenuItem<Self>> {
+        entries.iter().map(|entry| self.item(entry)).collect()
+    }
+
+    fn item(&self, entry: &Entry) -> ksni::MenuItem<Self> {
         use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
-        ENTRIES
-            .iter()
-            .map(|entry| match *entry {
-                Entry::Separator => ksni::MenuItem::Separator,
-                Entry::Version => StandardItem {
+        let (action, label) = match *entry {
+            Entry::Separator => return ksni::MenuItem::Separator,
+            Entry::Version => {
+                return StandardItem {
                     label: VERSION.into(),
                     enabled: false,
                     ..Default::default()
                 }
-                .into(),
-                Entry::TimerSubmenu => {
-                    let timers = TIMER_DURATIONS
-                        .iter()
-                        .map(|&(minutes, label)| {
-                            let on_action = Arc::clone(&self.on_action);
-                            let activate = Box::new(move |_: &mut Self| {
-                                on_action(TrayAction::StartTimer(minutes))
-                            });
-                            StandardItem {
-                                label: label.into(),
-                                activate,
-                                ..Default::default()
-                            }
-                            .into()
-                        })
-                        .collect();
-                    SubMenu {
-                        label: "Start Timer".into(),
-                        submenu: timers,
-                        ..Default::default()
-                    }
-                    .into()
+                .into()
+            }
+            Entry::Submenu(label, inside) => {
+                return SubMenu {
+                    label: label.into(),
+                    submenu: self.build(inside),
+                    ..Default::default()
                 }
-                Entry::Item(action, label) => {
-                    let on_action = Arc::clone(&self.on_action);
-                    let activate = Box::new(move |_: &mut Self| on_action(action));
-                    match checked(action, &self.state) {
-                        Some(checked) => CheckmarkItem {
-                            label: label.into(),
-                            enabled: enabled(action, &self.state),
-                            checked,
-                            activate,
-                            ..Default::default()
-                        }
-                        .into(),
-                        None => StandardItem {
-                            label: label.into(),
-                            enabled: enabled(action, &self.state),
-                            activate,
-                            ..Default::default()
-                        }
-                        .into(),
-                    }
-                }
-            })
-            .collect()
+                .into()
+            }
+            Entry::Item(action, label) => (action, label),
+        };
+        let on_action = Arc::clone(&self.on_action);
+        let activate = Box::new(move |_: &mut Self| on_action(action));
+        let enabled = enabled(action, &self.state);
+        match checked(action, &self.state) {
+            Some(checked) => CheckmarkItem {
+                label: label.into(),
+                enabled,
+                checked,
+                activate,
+                ..Default::default()
+            }
+            .into(),
+            None => StandardItem {
+                label: label.into(),
+                enabled,
+                activate,
+                ..Default::default()
+            }
+            .into(),
+        }
     }
 }
 
@@ -499,12 +555,11 @@ impl Tray {
 mod tests {
     use super::*;
 
-    fn labels() -> Vec<&'static str> {
-        ENTRIES
+    fn labels(entries: &[Entry]) -> Vec<&'static str> {
+        entries
             .iter()
             .map(|entry| match entry {
-                Entry::Item(_, label) => *label,
-                Entry::TimerSubmenu => "Start Timer",
+                Entry::Item(_, label) | Entry::Submenu(label, _) => *label,
                 Entry::Version => VERSION,
                 Entry::Separator => "---",
             })
@@ -514,7 +569,7 @@ mod tests {
     #[test]
     fn menu_order_and_capitalization_match_the_spec() {
         assert_eq!(
-            labels(),
+            labels(ENTRIES),
             [
                 "Play or Pause",
                 "Next Track",
@@ -522,16 +577,19 @@ mod tests {
                 "---",
                 "Start Timer",
                 "Cancel Timer",
+                "Join Meeting",
                 "---",
                 "Show Island",
-                "Hide When Idle",
-                "Show Camera Lens",
-                "Open at Login",
+                "Show On",
+                "Options",
                 "---",
                 concat!("LiveCapsule ", env!("CARGO_PKG_VERSION")),
+                "Get the New Version",
                 "Quit LiveCapsule",
             ]
         );
+        let link = labels(OPTIONS).contains(&"Set Calendar Link\u{2026}");
+        assert_eq!(link, cfg!(not(target_os = "macos")));
     }
 
     #[test]
@@ -554,35 +612,54 @@ mod tests {
 
     #[test]
     fn toggles_show_their_state_as_checks() {
-        let state = TrayState {
-            show_island: true,
-            show_lens: false,
+        let mut state = TrayState {
             open_at_login: true,
             ..TrayState::default()
         };
-        assert_eq!(checked(TrayAction::ToggleIsland, &state), Some(true));
-        assert_eq!(checked(TrayAction::ToggleLens, &state), Some(false));
-        assert_eq!(checked(TrayAction::ToggleOpenAtLogin, &state), Some(true));
-        assert_eq!(checked(TrayAction::Quit, &state), None);
-        assert_eq!(checked(TrayAction::ToggleHideWhenIdle, &state), Some(false));
+        state.settings.show_lens = false;
+        state.settings.display = Display::Pointer;
+        let shows = |action| checked(action, &state);
+        assert_eq!(shows(TrayAction::ToggleIsland), Some(true));
+        assert_eq!(shows(TrayAction::ToggleLens), Some(false));
+        assert_eq!(shows(TrayAction::ToggleOpenAtLogin), Some(true));
+        assert_eq!(shows(TrayAction::ToggleHideWhenIdle), Some(false));
+        assert_eq!(shows(TrayAction::ToggleHideInFullscreen), Some(true));
+        assert_eq!(shows(TrayAction::ShowOn(Display::Main)), Some(false));
+        assert_eq!(shows(TrayAction::ShowOn(Display::Pointer)), Some(true));
+        assert_eq!(shows(TrayAction::Quit), None);
         assert!(enabled(TrayAction::ToggleHideWhenIdle, &state));
-        let off = TrayState::default();
-        assert!(!enabled(TrayAction::ToggleHideWhenIdle, &off));
+        state.settings.show_island = false;
+        assert!(!enabled(TrayAction::ToggleHideWhenIdle, &state));
+        assert!(!enabled(TrayAction::ShowOn(Display::Main), &state));
+    }
+
+    #[test]
+    fn whatever_reaches_outside_is_off_until_asked_for() {
+        let mut state = TrayState::default();
+        assert_eq!(checked(TrayAction::ToggleMeetings, &state), Some(false));
+        assert_eq!(checked(TrayAction::ToggleUpdates, &state), Some(false));
+        for action in [
+            TrayAction::JoinMeeting,
+            TrayAction::SetCalendarLink,
+            TrayAction::GetUpdate,
+        ] {
+            assert!(!enabled(action, &state));
+        }
+        state.can_join = true;
+        state.has_update = true;
+        state.settings.show_meetings = true;
+        for action in [
+            TrayAction::JoinMeeting,
+            TrayAction::SetCalendarLink,
+            TrayAction::GetUpdate,
+        ] {
+            assert!(enabled(action, &state));
+        }
     }
 
     #[test]
     fn every_action_has_a_distinct_id_that_maps_back() {
-        let mut actions = Vec::new();
-        for entry in ENTRIES {
-            if let Entry::Item(action, _) = entry {
-                actions.push(*action);
-            }
-        }
-        actions.extend(
-            TIMER_DURATIONS
-                .iter()
-                .map(|&(minutes, _)| TrayAction::StartTimer(minutes)),
-        );
+        let actions = actions(ENTRIES);
         let ids: Vec<String> = actions.iter().map(|action| id(*action)).collect();
         for (i, a) in ids.iter().enumerate() {
             assert!(!ids[..i].contains(a), "duplicate id {a}");
@@ -591,14 +668,6 @@ mod tests {
             assert_eq!(action_for_id(&id(*action)), Some(*action));
         }
         assert_eq!(action_for_id("missing"), None);
-    }
-
-    #[test]
-    fn every_duration_round_trips_through_its_id() {
-        for &(minutes, _) in TIMER_DURATIONS {
-            let action = TrayAction::StartTimer(minutes);
-            assert_eq!(action_for_id(&id(action)), Some(action));
-        }
     }
 
     #[test]
