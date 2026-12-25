@@ -8,13 +8,16 @@
 //! surface goes where the compositor puts it, usually the focused output, and
 //! follows the focused window only where the toplevel protocol names one.
 
+mod drag;
 mod logic;
 mod toplevel;
 
+use crate::linux::dnd::host_name;
 use capsule_core::{
     BuildIsland, Canvas, Display, Flow, Island, NextFrame, Placement, PointerEvent, Waker,
     WINDOW_HEIGHT, WINDOW_WIDTH,
 };
+use drag::{Drag, Press};
 use logic::{Backoff, Tracker};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
@@ -130,6 +133,7 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     let (globals, queue) =
         registry_queue_init::<App>(&connection).map_err(describe("list Wayland globals"))?;
     let qh = queue.handle();
+    let queue_handle = qh.clone();
 
     let compositor =
         CompositorState::bind(&globals, &qh).map_err(describe("bind wl_compositor"))?;
@@ -174,6 +178,7 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
         mouse: Tracker::default(),
         finger: Tracker::default(),
         finger_id: None,
+        drag: Drag::new(&globals, &queue_handle, event_loop.handle(), host_name()),
         placement: Placement::default(),
         toplevels: None,
         toplevels_tried: false,
@@ -185,7 +190,7 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     app.read_placement();
 
     loop {
-        let timeout = app.step()?;
+        let timeout = [app.step()?, app.drag_wait()].into_iter().flatten().min();
         if app.exit {
             return Ok(());
         }
@@ -305,6 +310,7 @@ struct App {
     mouse: Tracker,
     finger: Tracker,
     finger_id: Option<i32>,
+    drag: Drag,
     placement: Placement,
     toplevels: Option<Toplevels>,
     toplevels_tried: bool,
@@ -330,6 +336,7 @@ impl App {
         if self.exit {
             return Ok(None);
         }
+        self.expire_drags();
         self.report_cover();
         let Some(window) = self.window.as_mut() else {
             if now < self.retry_at {
@@ -448,6 +455,8 @@ impl App {
                 .zip(island.as_ref())
                 .and_then(|(t, island)| logic::follow(&t.seen(), island).cloned())
                 .is_some_and(|target| self.live(&target));
+        // A drag needs the surface where and as it is.
+        let dragging = self.drag.active();
         let Some(window) = self.window.as_mut() else {
             return false;
         };
@@ -460,7 +469,7 @@ impl App {
             window.display = display;
         }
         let asked = window.layer_kind != layer || window.display != display;
-        if !asked && !moved {
+        if dragging || (!asked && !moved) {
             return false;
         }
         // A changed setting waits only for the button; following the focus
@@ -639,6 +648,7 @@ impl LayerShellHandler for App {
         self.retry_at = now + self.backoff.next(now - window.created);
         self.abort_mouse();
         self.abort_touch();
+        self.abort_drags();
     }
 
     fn configure(
@@ -757,6 +767,7 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.drag.add_seat(qh, &seat);
         match capability {
             Capability::Pointer => {
                 let cursor = self.compositor.create_surface(qh);
@@ -791,6 +802,7 @@ impl SeatHandler for App {
                 // Dropping a themed pointer releases it.
                 self.pointers.retain(|(owner, _)| owner != &seat);
                 self.abort_mouse();
+                self.abort_drags();
             }
             Capability::Touch => {
                 self.touches.retain(|(owner, touch)| {
@@ -800,6 +812,7 @@ impl SeatHandler for App {
                     owner != &seat
                 });
                 self.abort_touch();
+                self.abort_drags();
             }
             _ => {}
         }
@@ -807,7 +820,8 @@ impl SeatHandler for App {
 
     fn remove_seat(&mut self, conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
         self.remove_capability(conn, qh, seat.clone(), Capability::Pointer);
-        self.remove_capability(conn, qh, seat, Capability::Touch);
+        self.remove_capability(conn, qh, seat.clone(), Capability::Touch);
+        self.drag.remove_seat(&seat);
     }
 }
 
@@ -839,20 +853,33 @@ impl PointerHandler for App {
                 PointerEventKind::Motion { .. } => {
                     let event = self.mouse.motion(x, y);
                     self.send([event]);
+                    if self.mouse.pressed() {
+                        self.ask_for_drag(None);
+                    }
                 }
                 PointerEventKind::Leave { .. } => {
+                    self.pointer_taken();
                     let event = self.mouse.leave();
                     self.send(event);
                 }
                 PointerEventKind::Press {
-                    button: BTN_LEFT, ..
+                    button: BTN_LEFT,
+                    serial,
+                    ..
                 } => {
+                    self.pointer_returned();
+                    let seat = self.pointers.iter().find(|(_, p)| p.pointer() == pointer);
+                    self.drag.mouse_press = seat.map(|(seat, _)| Press {
+                        seat: seat.clone(),
+                        serial,
+                    });
                     let event = self.mouse.press(x, y);
                     self.send([event]);
                 }
                 PointerEventKind::Release {
                     button: BTN_LEFT, ..
                 } => {
+                    self.pointer_returned();
                     let up = self.mouse.release(x, y);
                     self.send(up);
                     let left = self.mouse.settle(self.island.hit_region());
@@ -869,17 +896,23 @@ impl TouchHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _: u32,
+        touch: &wl_touch::WlTouch,
+        serial: u32,
         _: u32,
         surface: wl_surface::WlSurface,
         id: i32,
         position: (f64, f64),
     ) {
+        self.finger_returned(id);
         if self.finger_id.is_some() || !self.owns(&surface) {
             return;
         }
         self.finger_id = Some(id);
+        let seat = self.touches.iter().find(|(_, t)| t == touch);
+        self.drag.finger_press = seat.map(|(seat, _)| Press {
+            seat: seat.clone(),
+            serial,
+        });
         let (x, y) = (position.0 as f32, position.1 as f32);
         let mut events = self.finger.enter(x, y);
         events.push(self.finger.press(x, y));
@@ -895,6 +928,7 @@ impl TouchHandler for App {
         _: u32,
         id: i32,
     ) {
+        self.finger_returned(id);
         if self.finger_id != Some(id) {
             return;
         }
@@ -919,6 +953,9 @@ impl TouchHandler for App {
         if self.finger_id == Some(id) {
             let event = self.finger.motion(position.0 as f32, position.1 as f32);
             self.send([event]);
+            if self.finger.pressed() {
+                self.ask_for_drag(Some(id));
+            }
         }
     }
 
