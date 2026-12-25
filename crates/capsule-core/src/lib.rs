@@ -103,9 +103,10 @@ pub struct Settings {
     pub show_song_titles: bool,
     /// Show downloads while they run and when they are done.
     pub show_downloads: bool,
-    /// Off until asked for: it reads the person's calendar.
+    /// Reads the person's calendar. macOS asks for permission first; the other
+    /// systems have nothing to read until someone gives them a link.
     pub show_meetings: bool,
-    /// Off until asked for: it contacts GitHub once a day.
+    /// Contacts GitHub once a day.
     pub check_for_updates: bool,
     /// Draw the faint camera lens seen in the reference photos.
     pub show_lens: bool,
@@ -120,8 +121,8 @@ impl Default for Settings {
             display: Display::Main,
             show_song_titles: true,
             show_downloads: true,
-            show_meetings: false,
-            check_for_updates: false,
+            show_meetings: true,
+            check_for_updates: true,
             show_lens: true,
         }
     }
