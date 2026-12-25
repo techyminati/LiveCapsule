@@ -105,6 +105,7 @@ mod tests {
         let settings = parse(r#"{"show_lens": false}"#);
         assert!(settings.show_island);
         assert!(!settings.show_lens);
+        assert!(!settings.hide_when_idle);
     }
 
     #[test]
@@ -113,6 +114,7 @@ mod tests {
         let path = dir.join("nested").join(FILE);
         let settings = Settings {
             show_island: false,
+            hide_when_idle: true,
             show_lens: false,
         };
         save_to(&path, &settings).expect("save");

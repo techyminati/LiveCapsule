@@ -65,6 +65,7 @@ impl App {
         let settings = settings::load();
         let tray_state = TrayState {
             show_island: settings.show_island,
+            hide_when_idle: settings.hide_when_idle,
             show_lens: settings.show_lens,
             open_at_login: autostart::is_enabled(),
             ..TrayState::default()
@@ -122,6 +123,10 @@ impl App {
                 self.settings.show_island = !self.settings.show_island;
                 self.settings_changed(now);
             }
+            TrayAction::ToggleHideWhenIdle => {
+                self.settings.hide_when_idle = !self.settings.hide_when_idle;
+                self.settings_changed(now);
+            }
             TrayAction::ToggleLens => {
                 self.settings.show_lens = !self.settings.show_lens;
                 self.settings_changed(now);
@@ -146,6 +151,7 @@ impl App {
 
     fn settings_changed(&mut self, now: Instant) {
         self.tray_state.show_island = self.settings.show_island;
+        self.tray_state.hide_when_idle = self.settings.hide_when_idle;
         self.tray_state.show_lens = self.settings.show_lens;
         self.view.set_settings(self.settings, now);
         if let Err(error) = settings::save(&self.settings) {

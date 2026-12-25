@@ -94,6 +94,8 @@ pub enum MediaCommand {
 #[serde(default)]
 pub struct Settings {
     pub show_island: bool,
+    /// Show the island only while it has something to say.
+    pub hide_when_idle: bool,
     /// Draw the faint camera lens seen in the reference photos.
     pub show_lens: bool,
 }
@@ -102,6 +104,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             show_island: true,
+            hide_when_idle: false,
             show_lens: true,
         }
     }

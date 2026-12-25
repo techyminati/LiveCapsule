@@ -53,6 +53,8 @@ impl Shown {
 pub struct IslandView {
     stage: Stage,
     settings: Settings,
+    /// Off the screen, by choice or for want of anything to show.
+    hidden: bool,
     reduced_motion: bool,
     model: Model,
     painter: Painter,
@@ -98,10 +100,11 @@ pub struct IslandView {
 
 impl IslandView {
     pub fn new(settings: Settings, reduced_motion: bool, now: Instant) -> Self {
-        let hidden = Tween::new(0.0, now);
+        let clear = Tween::new(0.0, now);
         let mut view = Self {
             stage: Stage::default(),
             settings,
+            hidden: !settings.show_island || settings.hide_when_idle,
             reduced_motion,
             model: Model::default(),
             painter: Painter::new(),
@@ -114,14 +117,14 @@ impl IslandView {
             split: Spring::new(0.0),
             stepped: now,
             born: now,
-            media_alpha: hidden,
-            card_alpha: hidden,
-            alert_alpha: hidden,
-            note_alpha: hidden,
-            dot_alpha: hidden,
-            timer_alpha: hidden,
-            timer_card_alpha: hidden,
-            bubble_alpha: hidden,
+            media_alpha: clear,
+            card_alpha: clear,
+            alert_alpha: clear,
+            note_alpha: clear,
+            dot_alpha: clear,
+            timer_alpha: clear,
+            timer_card_alpha: clear,
+            bubble_alpha: clear,
             swap: Tween::new(1.0, now),
             shown: Shown::default(),
             previous: None,
@@ -135,7 +138,7 @@ impl IslandView {
             expanded_since: None,
             title_overflow: 0.0,
         };
-        if !settings.show_island {
+        if view.hidden {
             view.width = Spring::new(0.0);
             view.height = Spring::new(0.0);
         }
@@ -346,6 +349,9 @@ impl IslandView {
         let presentation = self.model.presentation();
         let mut next = self.model.next_deadline();
         let mut at = |time: Instant| next = Some(next.map_or(time, |n| n.min(time)));
+        if self.settings.hide_when_idle && !self.hidden {
+            self.model.quiet_at().into_iter().for_each(&mut at);
+        }
         let visible = matches!(presentation, Presentation::Compact | Presentation::Expanded);
         if self.model.playing() && visible {
             if !self.reduced_motion {
@@ -383,7 +389,7 @@ impl IslandView {
     }
 
     pub fn hit_region(&self) -> Rect {
-        if !self.settings.show_island {
+        if self.hidden {
             return Rect::default();
         }
         let pill = self.pill_region();
@@ -440,7 +446,17 @@ impl IslandView {
     /// Points every animation at what the model now says.
     fn sync(&mut self, now: Instant) {
         let presentation = self.model.presentation();
-        let visible = matches!(presentation, Presentation::Compact | Presentation::Expanded);
+        let region = self.hit_region();
+        let held = self.pointer.is_some_and(|(x, y)| region.contains(x, y));
+        self.model.note_pause(held, now);
+        self.hidden =
+            !self.settings.show_island || self.settings.hide_when_idle && self.model.quiet(now);
+        if self.hidden {
+            // It may come back under a pointer that has long moved on.
+            self.pointer = None;
+        }
+        let visible =
+            !self.hidden && matches!(presentation, Presentation::Compact | Presentation::Expanded);
         if let Some(timer) = self.model.timer {
             self.countdown = scene::Countdown {
                 seconds: timer.seconds(now),
@@ -475,7 +491,9 @@ impl IslandView {
             Presentation::TimerCard => self.stage.timer_card(),
         };
         let was_expanded = self.expanded_since.is_some();
-        let (response, damping) = if expanded {
+        let (response, damping) = if self.hidden {
+            (0.35, 1.0)
+        } else if expanded {
             (0.42, 0.76)
         } else if was_expanded || self.height.value > self.stage.note().1 + 10.0 {
             (0.38, 0.90)
@@ -488,7 +506,7 @@ impl IslandView {
             w += 4.0;
             h += 2.0;
         }
-        if !self.settings.show_island {
+        if self.hidden {
             (w, h) = (0.0, 0.0);
         }
         if (w, h) != (self.width.target, self.height.target) {
@@ -561,7 +579,9 @@ impl IslandView {
             };
             tween.aim(if to { 1.0 } else { 0.0 }, now, delay, duration);
         };
-        aim(&mut self.media_alpha, media_visible, 0);
+        // An island that comes from nothing needs room for its two ends first.
+        let delay = if self.width.value < 30.0 { 130 } else { 0 };
+        aim(&mut self.media_alpha, media_visible, delay);
         aim(
             &mut self.card_alpha,
             presentation == Presentation::Expanded,
@@ -1089,6 +1109,99 @@ mod tests {
         view.set_settings(hidden, now);
         assert_eq!(view.hit_region(), Rect::default());
         let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    fn quiet_view(now: Instant) -> IslandView {
+        let settings = Settings {
+            hide_when_idle: true,
+            ..Settings::default()
+        };
+        IslandView::new(settings, false, now)
+    }
+
+    fn shown(view: &IslandView) -> bool {
+        view.hit_region() != Rect::default()
+    }
+
+    #[test]
+    fn hiding_when_idle_is_off_unless_asked_for() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let now = run(&mut view, now, 1000);
+        assert!(shown(&view));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn hides_when_idle_and_returns_for_music() {
+        let mut view = quiet_view(Instant::now());
+        let now = run(&mut view, Instant::now(), 1000);
+        assert!(!shown(&view));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        view.set_media(Some(track("a")), now);
+        assert!(shown(&view));
+        let now = run(&mut view, now, 1000);
+        // Between two tracks it stays; after the last one it goes.
+        view.set_media(None, now);
+        let now = run(&mut view, now, 300);
+        assert!(shown(&view));
+        let now = run(&mut view, now, 2000);
+        assert!(!shown(&view));
+        assert_eq!((view.width.value, view.height.value), (0.0, 0.0));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn paused_music_can_be_resumed_before_it_hides() {
+        let start = Instant::now();
+        let mut view = quiet_view(start);
+        let mut paused = track("a");
+        paused.playing = false;
+        view.set_media(Some(paused.clone()), start);
+        let now = run(&mut view, start, 5000);
+        // Players repeat themselves, which must not start the wait over.
+        view.set_media(Some(paused.clone()), now);
+        assert!(shown(&view));
+        assert_eq!(view.next_frame(now), NextFrame::At(start + model::PAUSED));
+        // Pointing at it does.
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 20.0 }, now);
+        let now = run(&mut view, now, 12_000);
+        assert!(shown(&view));
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 12_000);
+        assert!(!shown(&view));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        paused.playing = true;
+        view.set_media(Some(paused), now);
+        assert!(shown(&view));
+    }
+
+    #[test]
+    fn every_activity_shows_an_island_that_hides_when_idle() {
+        let mut view = quiet_view(Instant::now());
+        let mut now = run(&mut view, Instant::now(), 100);
+        for percent in [40, 50] {
+            let muted = false;
+            view.set_volume(Some(Volume { percent, muted }), now);
+        }
+        assert!(shown(&view));
+        now = run(&mut view, now, 3000);
+        assert!(!shown(&view));
+
+        let microphone = true;
+        let camera = false;
+        view.set_privacy(Privacy { microphone, camera }, now);
+        now = run(&mut view, now, 60_000);
+        assert!(shown(&view));
+        view.set_privacy(Privacy::default(), now);
+        assert!(!shown(&view));
+
+        view.start_timer(Duration::from_secs(20), now);
+        now = run(&mut view, now, 19_000);
+        assert!(shown(&view));
+        now = run(&mut view, now, 10_000);
+        assert!(!shown(&view));
         assert_eq!(view.next_frame(now), NextFrame::Idle);
     }
 }

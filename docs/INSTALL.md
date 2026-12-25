@@ -115,8 +115,8 @@ Then run the package script for your system. The last two values are the version
 
 ```sh
 scripts/bundle-macos.sh target/release/livecapsule \
-    target/release/libcapsule_mediaremote.dylib 1.0.0 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 1.0.0 dist
+    target/release/libcapsule_mediaremote.dylib 1.1.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 1.1.0 dist
 ```
 
 `bundle-macos.sh` must run on macOS. It uses `PlistBuddy`, `plutil` and `codesign`. `bundle-deb.sh`

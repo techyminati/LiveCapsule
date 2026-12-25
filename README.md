@@ -39,6 +39,9 @@ These come from the real app running on each system, cropped to the top of the s
 On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
 it floats just under the top edge of the screen.
 
+Don't want it there all the time? Turn on Hide When Idle in the tray menu. The pill then only shows up when
+something is playing or going on, and disappears again after. It's off by default.
+
 ## Get it
 
 Grab the file for your system from the [Releases page](../../releases).
@@ -81,7 +84,7 @@ colors and motion are written down in the [design notes](docs/DESIGN.md).
 ### Making a release
 
 The version lives in one place, `Cargo.toml`. Change it there, run `cargo check` so `Cargo.lock` follows,
-and commit both. Then push a tag with the same number, like `v1.0.0`. GitHub builds everything and leaves
+and commit both. Then push a tag with the same number, like `v1.1.0`. GitHub builds everything and leaves
 a draft on the Releases page for you to publish.
 
 ## Good to know

@@ -24,6 +24,12 @@ All values are logical pixels. They were measured from the reference photos.
 - Shadow: idle and compact have none. Expanded: `0 10px 28px rgba(0,0,0,.35)`, faded in with the expansion.
 - On a dark desktop a 0.5 px key line `rgba(255,255,255,.08)` keeps the edge visible.
 
+## Hide When Idle
+
+Off by default. When it is on, the idle pill shrinks away completely and stops taking clicks. The island comes
+back for music, alerts, timers, and the microphone or camera dot. Paused music stays for 10 seconds, counted
+from when the pointer leaves, so that it can be resumed.
+
 ## Displays with a camera housing
 
 | Mac | Island |

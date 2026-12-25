@@ -18,6 +18,7 @@ pub enum TrayAction {
     StartTimer(u32),
     CancelTimer,
     ToggleIsland,
+    ToggleHideWhenIdle,
     ToggleLens,
     ToggleOpenAtLogin,
     Quit,
@@ -30,6 +31,7 @@ pub struct TrayState {
     pub can_next: bool,
     pub can_previous: bool,
     pub show_island: bool,
+    pub hide_when_idle: bool,
     pub show_lens: bool,
     pub open_at_login: bool,
     pub has_timer: bool,
@@ -70,6 +72,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Item(TrayAction::CancelTimer, "Cancel Timer"),
     Entry::Separator,
     Entry::Item(TrayAction::ToggleIsland, "Show Island"),
+    Entry::Item(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
     Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
     Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
     Entry::Separator,
@@ -89,6 +92,7 @@ fn id(action: TrayAction) -> String {
         TrayAction::StartTimer(minutes) => format!("timer-{minutes}"),
         TrayAction::CancelTimer => "cancel-timer".into(),
         TrayAction::ToggleIsland => "island".into(),
+        TrayAction::ToggleHideWhenIdle => "hide_when_idle".into(),
         TrayAction::ToggleLens => "lens".into(),
         TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
         TrayAction::Quit => "quit".into(),
@@ -105,6 +109,7 @@ fn action_for_id(id: &str) -> Option<TrayAction> {
         TrayAction::Previous,
         TrayAction::CancelTimer,
         TrayAction::ToggleIsland,
+        TrayAction::ToggleHideWhenIdle,
         TrayAction::ToggleLens,
         TrayAction::ToggleOpenAtLogin,
         TrayAction::Quit,
@@ -120,12 +125,14 @@ fn action_for_id(id: &str) -> Option<TrayAction> {
 
 /// Transport items need a session, and Next and Previous need their flags.
 /// Cancel Timer needs a running timer; the other timer item is always on.
+/// Hide When Idle means nothing while the island is off altogether.
 fn enabled(action: TrayAction, state: &TrayState) -> bool {
     match action {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
         TrayAction::Previous => state.has_media && state.can_previous,
         TrayAction::CancelTimer => state.has_timer,
+        TrayAction::ToggleHideWhenIdle => state.show_island,
         TrayAction::StartTimer(_)
         | TrayAction::ToggleIsland
         | TrayAction::ToggleLens
@@ -138,6 +145,7 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
 fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
     match action {
         TrayAction::ToggleIsland => Some(state.show_island),
+        TrayAction::ToggleHideWhenIdle => Some(state.hide_when_idle),
         TrayAction::ToggleLens => Some(state.show_lens),
         TrayAction::ToggleOpenAtLogin => Some(state.open_at_login),
         TrayAction::PlayPause
@@ -426,6 +434,7 @@ impl ksni::Tray for LinuxTray {
                     match checked(action, &self.state) {
                         Some(checked) => CheckmarkItem {
                             label: label.into(),
+                            enabled: enabled(action, &self.state),
                             checked,
                             activate,
                             ..Default::default()
@@ -515,6 +524,7 @@ mod tests {
                 "Cancel Timer",
                 "---",
                 "Show Island",
+                "Hide When Idle",
                 "Show Camera Lens",
                 "Open at Login",
                 "---",
@@ -554,6 +564,10 @@ mod tests {
         assert_eq!(checked(TrayAction::ToggleLens, &state), Some(false));
         assert_eq!(checked(TrayAction::ToggleOpenAtLogin, &state), Some(true));
         assert_eq!(checked(TrayAction::Quit, &state), None);
+        assert_eq!(checked(TrayAction::ToggleHideWhenIdle, &state), Some(false));
+        assert!(enabled(TrayAction::ToggleHideWhenIdle, &state));
+        let off = TrayState::default();
+        assert!(!enabled(TrayAction::ToggleHideWhenIdle, &off));
     }
 
     #[test]

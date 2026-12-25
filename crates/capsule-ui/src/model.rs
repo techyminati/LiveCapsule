@@ -21,6 +21,8 @@ pub const NOT_PLAYING: Duration = Duration::from_millis(1600);
 pub const LEAVE: Duration = Duration::from_millis(450);
 /// Players often drop their session for a moment between tracks.
 pub const TRACK_GAP: Duration = Duration::from_millis(700);
+/// How long paused music still counts as an activity, so that it can be resumed.
+pub const PAUSED: Duration = Duration::from_secs(10);
 const LOW: [u8; 2] = [20, 10];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,9 +135,38 @@ pub struct Model {
     settle_until: Option<Instant>,
     pub privacy: Privacy,
     pub scrub: Option<u64>,
+    paused_since: Option<Instant>,
 }
 
 impl Model {
+    /// Notes when the music paused. While someone holds the island open or
+    /// points at it, the wait starts over.
+    pub fn note_pause(&mut self, held: bool, now: Instant) {
+        let paused = self.live && self.media.as_ref().is_some_and(|m| !m.playing);
+        let held = held || self.card.is_some();
+        self.paused_since = match self.paused_since {
+            _ if !paused => None,
+            Some(since) if !held => Some(since),
+            _ => Some(now),
+        };
+    }
+
+    /// When music that is paused, with nothing else going on, stops counting.
+    pub fn quiet_at(&self) -> Option<Instant> {
+        let alone = self.presentation() == Presentation::Compact
+            && !self.minimal()
+            && self.privacy == Privacy::default();
+        self.paused_since.filter(|_| alone).map(|t| t + PAUSED)
+    }
+
+    /// True when nothing is playing and no activity is going on.
+    pub fn quiet(&self, now: Instant) -> bool {
+        if self.presentation() == Presentation::Idle {
+            return self.privacy == Privacy::default();
+        }
+        self.quiet_at().is_some_and(|t| now >= t)
+    }
+
     pub fn presentation(&self) -> Presentation {
         if self.card == Some(Card::Music) {
             Presentation::Expanded

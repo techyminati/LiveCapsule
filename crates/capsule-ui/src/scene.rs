@@ -422,8 +422,10 @@ impl Painter {
                             | Alert::TimerDone
                     )
                 );
-        if frame.lens && frame.note_alpha < 0.5 && !covered && stage.notch.is_none() {
-            let y = shape.y + lerp(15.0, 19.0, grown);
+        // An island on its way in or out can be too small for it.
+        let room = shape.width >= 40.0 && shape.height >= 8.0;
+        if frame.lens && room && frame.note_alpha < 0.5 && !covered && stage.notch.is_none() {
+            let y = shape.y + lerp(shape.height.min(30.0) / 2.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
         }
         if self
