@@ -4,30 +4,37 @@
 
 //! A borderless, non-activating `NSPanel` over the menu bar. Everything runs on
 //! the main thread; other threads only reach it through the main queue.
+//!
+//! Fullscreen apps are recognized from window bounds, layers, and owners,
+//! which need no permission, unlike window titles.
 
 use block2::RcBlock;
 use capsule_core::{
-    BuildIsland, Canvas, Flow, Island, NextFrame, Notch, PointerEvent, Waker, WINDOW_HEIGHT,
-    WINDOW_WIDTH,
+    BuildIsland, Canvas, Display, Flow, Island, NextFrame, Notch, Placement, PointerEvent, Waker,
+    WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
-    NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSPanel, NSScreen, NSStatusWindowLevel,
+    NSApplicationDidChangeScreenParametersNotification, NSApplicationPresentationOptions,
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSMainMenuWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSStatusWindowLevel,
     NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWindowStyleMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
     kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
-    CGImageAlphaInfo,
+    CGImageAlphaInfo, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::{
-    NSData, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue, NSPoint,
-    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+    ns_string, NSArray, NSData, NSDictionary, NSKeyValueObservingOptions, NSNotification,
+    NSNotificationCenter, NSNotificationName, NSNumber, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSOperationQueue, NSPoint, NSRect, NSRunLoop,
+    NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSUserDefaults,
 };
 use objc2_quartz_core::{kCAGravityTopLeft, CADisplayLink, CALayer, CATransaction};
 use std::cell::RefCell;
@@ -123,6 +130,28 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: NSObject allows subclassing and this type has no Drop impl.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "LiveCapsulePresentationObserver"]
+    struct Presentation;
+
+    impl Presentation {
+        // A borderless game can hide the menu bar without changing space or app.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(
+            &self,
+            _key_path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSString, AnyObject>>,
+            _context: *mut c_void,
+        ) {
+            later(Host::space_changed);
+        }
+    }
+);
+
 /// Runs `f` unless the host is gone or already busy further up the stack.
 fn with_host(f: impl FnOnce(&mut Host)) {
     autoreleasepool(|_| {
@@ -169,10 +198,12 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
 
     let island = build(waker());
     let mut host = Host::new(mtm, island)?;
+    host.read_placement();
     host.reposition();
     host.panel.orderFrontRegardless();
     let monitors = monitor_pointer();
     let observers = observe_displays();
+    let presentation = observe_presentation(mtm);
     HOST.with(|cell| *cell.borrow_mut() = Some(host));
     later(|host| {
         NSApplication::sharedApplication(host.mtm)
@@ -190,9 +221,14 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
         // SAFETY: the object is the observer token this center returned.
         unsafe { center.removeObserver((*observer).as_ref()) };
     }
+    // SAFETY: the observer was registered on this object for this key path.
+    unsafe {
+        app.removeObserver_forKeyPath(&presentation, ns_string!(PRESENTATION_KEY));
+    }
     let host = HOST.with(|cell| cell.borrow_mut().take());
     if let Some(mut host) = host {
         host.pace(Pace::Idle);
+        host.cancel_recheck();
         if let Some(link) = host.link.take() {
             link.invalidate();
         }
@@ -221,30 +257,54 @@ type Observer = (
 );
 
 fn observe_displays() -> Vec<Observer> {
-    let observe = |center: Retained<NSNotificationCenter>, name: &NSNotificationName| {
-        let block = RcBlock::new(|_: NonNull<NSNotification>| {
-            later(|host| {
-                host.reposition();
-                host.frame();
-            });
-        });
-        // SAFETY: the block captures nothing, so it may run on any thread.
-        let token = unsafe {
-            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+    let observe =
+        |center: Retained<NSNotificationCenter>, name: &NSNotificationName, f: fn(&mut Host)| {
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| later(f));
+            // SAFETY: the block captures only a function pointer, so it may run
+            // on any thread.
+            let token = unsafe {
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+            };
+            (center, token)
         };
-        (center, token)
+    let moved: fn(&mut Host) = |host| {
+        host.reposition();
+        host.space_changed();
     };
     // SAFETY: AppKit's notification name constants are always initialized.
-    let (screens, woke) = unsafe {
+    let (screens, woke, space, activated) = unsafe {
         (
             NSApplicationDidChangeScreenParametersNotification,
             NSWorkspaceDidWakeNotification,
+            NSWorkspaceActiveSpaceDidChangeNotification,
+            NSWorkspaceDidActivateApplicationNotification,
         )
     };
+    let workspace = || NSWorkspace::sharedWorkspace().notificationCenter();
     vec![
-        observe(NSNotificationCenter::defaultCenter(), screens),
-        observe(NSWorkspace::sharedWorkspace().notificationCenter(), woke),
+        observe(NSNotificationCenter::defaultCenter(), screens, moved),
+        observe(workspace(), woke, moved),
+        observe(workspace(), space, Host::space_changed),
+        observe(workspace(), activated, Host::space_changed),
     ]
+}
+
+const PRESENTATION_KEY: &str = "currentSystemPresentationOptions";
+
+fn observe_presentation(mtm: MainThreadMarker) -> Retained<Presentation> {
+    // SAFETY: plain NSObject initializer on a fresh allocation.
+    let observer: Retained<Presentation> = unsafe { msg_send![Presentation::alloc(mtm), init] };
+    // SAFETY: the observer implements the callback and is removed before it is
+    // released.
+    unsafe {
+        NSApplication::sharedApplication(mtm).addObserver_forKeyPath_options_context(
+            &observer,
+            ns_string!(PRESENTATION_KEY),
+            NSKeyValueObservingOptions::empty(),
+            std::ptr::null_mut(),
+        );
+    }
+    observer
 }
 
 /// What is currently scheduled to produce the next frame.
@@ -272,6 +332,15 @@ struct Host {
     last_move: (f32, f32),
     exiting: bool,
     is_air: bool,
+    placement: Placement,
+    /// The placement names a display the window has not moved to yet.
+    stale: bool,
+    /// The frame of the screen the window is on, in AppKit coordinates.
+    screen_frame: NSRect,
+    ground: Ground,
+    /// What the island was last told by `set_covered`.
+    covered: bool,
+    recheck: Option<Retained<NSTimer>>,
 }
 
 impl Host {
@@ -359,16 +428,32 @@ impl Host {
             last_move: (f32::NAN, f32::NAN),
             exiting: false,
             is_air: is_macbook_air(),
+            placement: Placement::default(),
+            stale: false,
+            screen_frame: NSRect::ZERO,
+            ground: Ground::default(),
+            covered: false,
+            recheck: None,
         })
     }
 
-    /// Centers the window at the top of the primary display.
+    /// Centers the window at the top of the chosen display.
     fn reposition(&mut self) {
         let screens = NSScreen::screens(self.mtm);
         // The first screen is the one with the menu bar.
-        let Some(screen) = screens.firstObject() else {
+        let Some(primary) = screens.firstObject() else {
             return;
         };
+        let chosen = if self.pressed {
+            self.panel.screen()
+        } else {
+            self.stale = false;
+            match self.placement.display {
+                Display::Main => None,
+                Display::Pointer => screen_at(&screens, NSEvent::mouseLocation()),
+            }
+        };
+        let screen = chosen.unwrap_or_else(|| primary.clone());
         let frame = screen.frame();
         // Only the MacBook Air's island grows out of the camera housing. On
         // other Macs that have one, the pill floats right below it instead.
@@ -391,9 +476,89 @@ impl Host {
         if scale != self.scale {
             self.scale = scale;
             self.layer.setContentsScale(scale);
-            self.frame();
         }
+        // The timer keeps the old screen's refresh rate; the display link
+        // follows the window by itself.
+        if matches!(self.pace, Pace::Ticking(_)) {
+            self.pace(Pace::Idle);
+        }
+        self.screen_frame = frame;
+        self.ground = Ground {
+            frame: flipped(frame, primary.frame().size.height),
+            housing: housing.map_or(0.0, |notch| notch.height.into()),
+            menu_bar_expected: menu_bar_expected(screen == primary),
+        };
+        self.check_cover();
+        self.frame();
+    }
+
+    /// Moves to the display the placement asks for, if that is another one.
+    fn follow(&mut self) {
+        if self.pressed {
+            return;
+        }
+        // This runs on every mouse movement, so ask AppKit for the screens only
+        // after the pointer has left the current one.
+        let crossed = self.placement.display == Display::Pointer && !self.inside && {
+            let mouse = NSEvent::mouseLocation();
+            !on_screen(self.screen_frame, mouse)
+                && screen_at(&NSScreen::screens(self.mtm), mouse).is_some()
+        };
+        if self.stale || crossed {
+            self.reposition();
+        }
+    }
+
+    fn read_placement(&mut self) {
+        let placement = self.island.placement();
+        let old = std::mem::replace(&mut self.placement, placement);
+        self.stale |= old.display != placement.display;
+        if old.watch_fullscreen != placement.watch_fullscreen {
+            self.check_cover();
+        }
+    }
+
+    /// Looks again now, and once more when a space transition has finished.
+    fn space_changed(&mut self) {
+        self.cancel_recheck();
+        if !self.placement.watch_fullscreen {
+            return;
+        }
+        let block = RcBlock::new(|_: NonNull<NSTimer>| {
+            with_host(|host| {
+                host.recheck = None;
+                host.check_cover();
+                host.update();
+            });
+        });
+        // SAFETY: the block captures nothing, and the timer runs on this thread.
+        self.recheck = Some(unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(SETTLE, false, &block);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            timer
+        });
+        self.check_cover();
         self.update();
+    }
+
+    fn cancel_recheck(&mut self) {
+        if let Some(timer) = self.recheck.take() {
+            timer.invalidate();
+        }
+    }
+
+    /// Tells the island if it became covered or uncovered.
+    fn check_cover(&mut self) {
+        // Nothing to compare with before the first placement.
+        if self.screen_frame.size.width <= 0.0 {
+            return;
+        }
+        let covered = self.placement.watch_fullscreen
+            && is_covered(&windows(), &self.ground, &apps(self.mtm));
+        if covered != self.covered {
+            self.covered = covered;
+            self.island.set_covered(covered, Instant::now());
+        }
     }
 
     fn wake(&mut self) {
@@ -401,6 +566,7 @@ impl Host {
             self.exit();
             return;
         }
+        self.read_placement();
         self.update();
     }
 
@@ -442,6 +608,7 @@ impl Host {
             return;
         }
         self.sync_pointer();
+        self.follow();
         let now = Instant::now();
         let next = self.island.next_frame(now);
         match next {
@@ -588,6 +755,178 @@ fn notch(screen: &NSScreen) -> Option<Notch> {
     })
 }
 
+/// Whether a point is on a screen. The pointer's `y` reaches the frame's upper
+/// edge but never its lower one.
+fn on_screen(frame: NSRect, point: NSPoint) -> bool {
+    point.x >= frame.origin.x
+        && point.x < frame.origin.x + frame.size.width
+        && point.y > frame.origin.y
+        && point.y <= frame.origin.y + frame.size.height
+}
+
+fn screen_at(screens: &NSArray<NSScreen>, point: NSPoint) -> Option<Retained<NSScreen>> {
+    screens.iter().find(|s| on_screen(s.frame(), point))
+}
+
+/// AppKit's `y` grows upwards from the primary screen's bottom edge, the window
+/// list's downwards from its top edge.
+fn flipped(frame: NSRect, primary_height: f64) -> NSRect {
+    let y = primary_height - frame.origin.y - frame.size.height;
+    NSRect::new(NSPoint::new(frame.origin.x, y), frame.size)
+}
+
+/// Seconds a space transition takes, with some to spare.
+const SETTLE: f64 = 1.2;
+
+/// One entry of the window list, front to back.
+#[derive(Debug, Clone, Copy)]
+struct Listed {
+    pid: i32,
+    layer: isize,
+    alpha: f64,
+    /// Top-left origin, as the window list reports it.
+    bounds: NSRect,
+}
+
+/// The screen the island is on.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ground {
+    /// In the window list's coordinates.
+    frame: NSRect,
+    /// Height of the camera housing, or zero.
+    housing: f64,
+    /// Whether an ordinary space on this screen shows a menu bar, so that a
+    /// missing one means something took its place.
+    menu_bar_expected: bool,
+}
+
+/// Which processes matter when reading the window list.
+#[derive(Debug, Clone, Copy)]
+struct Apps {
+    own: i32,
+    dock: Option<i32>,
+    front: Option<i32>,
+    /// The system's presentation options say the front app is fullscreen or
+    /// has hidden the menu bar.
+    immersed: bool,
+}
+
+/// Whether another app's fullscreen window or space covers the screen.
+fn is_covered(windows: &[Listed], ground: &Ground, apps: &Apps) -> bool {
+    const SLACK: f64 = 0.5;
+    let screen = ground.frame;
+    let (left, top) = (screen.origin.x, screen.origin.y);
+    let right = left + screen.size.width;
+    let bottom = top + screen.size.height;
+
+    let menu_bar = windows.iter().find(|w| {
+        w.layer == NSMainMenuWindowLevel
+            && w.alpha > 0.0
+            && (w.bounds.origin.x - left).abs() <= SLACK
+            && (w.bounds.origin.y - top).abs() <= SLACK
+            && (w.bounds.size.width - screen.size.width).abs() <= SLACK
+            && w.bounds.size.height < 100.0
+    });
+
+    windows.iter().any(|w| {
+        // Negative layers are the wallpaper and the desktop. The Dock keeps
+        // transparent windows as large as the screen above everything.
+        if w.layer < 0 || w.alpha <= 0.0 || w.pid == apps.own || Some(w.pid) == apps.dock {
+            return false;
+        }
+        let (x, y) = (w.bounds.origin.x, w.bounds.origin.y);
+        let (far_x, far_y) = (x + w.bounds.size.width, y + w.bounds.size.height);
+        let wide = x <= left + SLACK && far_x >= right - SLACK;
+        let tall = far_y >= bottom - SLACK;
+        // Native fullscreen windows may start below the camera housing.
+        let reaches = |inset: f64| y <= top + inset + SLACK;
+        let front = apps.front == Some(w.pid);
+
+        // Overlay tools keep clear windows as large as the screen on high
+        // layers, but unlike games they are never the front app.
+        if w.layer > 0 {
+            return front && wide && tall && reaches(ground.housing);
+        }
+        if !tall {
+            return false;
+        }
+        // Nothing but a fullscreen window draws beside the camera housing.
+        let beside_housing = ground.housing > 0.0 && reaches(0.0);
+        if wide
+            && menu_bar.is_none()
+            && (beside_housing || ground.menu_bar_expected && reaches(ground.housing))
+        {
+            return true;
+        }
+        if !(front && apps.immersed) {
+            return false;
+        }
+        match menu_bar {
+            // Some keep the menu bar in fullscreen, so the window starts under it.
+            Some(bar) => wide && reaches(bar.bounds.size.height.max(ground.housing)),
+            // Each half of a Split View is narrower than the screen.
+            None => x < right - SLACK && far_x > left + SLACK && reaches(ground.housing),
+        }
+    })
+}
+
+fn menu_bar_expected(primary: bool) -> bool {
+    let hidden = NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("_HIHideMenuBar"));
+    // Without separate spaces only the primary display has a menu bar.
+    !hidden && (primary || MainThreadMarker::new().is_some_and(NSScreen::screensHaveSeparateSpaces))
+}
+
+fn apps(mtm: MainThreadMarker) -> Apps {
+    let dock =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.dock"));
+    let options = NSApplication::sharedApplication(mtm).currentSystemPresentationOptions();
+    Apps {
+        own: std::process::id() as i32,
+        dock: dock.firstObject().map(|app| app.processIdentifier()),
+        front: NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|app| app.processIdentifier()),
+        immersed: options.intersects(
+            NSApplicationPresentationOptions::FullScreen
+                | NSApplicationPresentationOptions::HideMenuBar,
+        ),
+    }
+}
+
+/// The windows on the spaces now showing. Needs no permission.
+fn windows() -> Vec<Listed> {
+    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0) else {
+        return Vec::new();
+    };
+    // SAFETY: CFArray is toll-free bridged to NSArray, and the list holds
+    // dictionaries with string keys. `list` outlives the borrow.
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*std::ptr::from_ref(&*list).cast() };
+    list.iter().filter_map(|info| listed(&info)).collect()
+}
+
+fn listed(info: &NSDictionary<NSString, AnyObject>) -> Option<Listed> {
+    let number = |info: &NSDictionary<NSString, AnyObject>, key: &NSString| {
+        info.objectForKey(key)?.downcast::<NSNumber>().ok()
+    };
+    let bounds = info
+        .objectForKey(ns_string!("kCGWindowBounds"))?
+        .downcast::<NSDictionary>()
+        .ok()?;
+    // SAFETY: the bounds dictionary maps strings to numbers.
+    let bounds = unsafe { bounds.cast_unchecked::<NSString, AnyObject>() };
+    let side = |key: &NSString| Some(number(bounds, key)?.doubleValue());
+    Some(Listed {
+        pid: number(info, ns_string!("kCGWindowOwnerPID"))?.intValue(),
+        layer: number(info, ns_string!("kCGWindowLayer"))?.integerValue(),
+        alpha: number(info, ns_string!("kCGWindowAlpha"))?.doubleValue(),
+        bounds: NSRect::new(
+            NSPoint::new(side(ns_string!("X"))?, side(ns_string!("Y"))?),
+            NSSize::new(side(ns_string!("Width"))?, side(ns_string!("Height"))?),
+        ),
+    })
+}
+
 fn timer(delay: f64, repeats: bool) -> Retained<NSTimer> {
     let block = RcBlock::new(move |_: NonNull<NSTimer>| {
         with_host(|host| {
@@ -720,5 +1059,200 @@ unsafe extern "C-unwind" fn release(info: *mut c_void, _data: NonNull<c_void>, _
     // Two frames are ever in flight; more would only be left from a scale change.
     if pool.len() < 3 {
         pool.push(lease.pixels);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWN: i32 = 1;
+    const DOCK: i32 = 2;
+    const APP: i32 = 3;
+    const OTHER: i32 = 4;
+    const SYSTEM: i32 = 5;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+    }
+
+    fn window(pid: i32, layer: isize, bounds: NSRect) -> Listed {
+        Listed {
+            pid,
+            layer,
+            alpha: 1.0,
+            bounds,
+        }
+    }
+
+    fn notched() -> Ground {
+        Ground {
+            frame: rect(0.0, 0.0, 1470.0, 956.0),
+            housing: 32.0,
+            menu_bar_expected: true,
+        }
+    }
+
+    fn plain() -> Ground {
+        Ground {
+            frame: rect(0.0, 0.0, 1920.0, 1080.0),
+            housing: 0.0,
+            menu_bar_expected: true,
+        }
+    }
+
+    fn apps(immersed: bool) -> Apps {
+        Apps {
+            own: OWN,
+            dock: Some(DOCK),
+            front: Some(APP),
+            immersed,
+        }
+    }
+
+    fn menu_bar(width: f64, height: f64) -> Listed {
+        window(SYSTEM, 24, rect(0.0, 0.0, width, height))
+    }
+
+    /// What an ordinary desktop on a notched MacBook lists, apart from apps.
+    fn desktop() -> Vec<Listed> {
+        let all = rect(0.0, 0.0, 1470.0, 956.0);
+        vec![
+            window(OTHER, 27, rect(415.0, 0.0, 640.0, 210.0)),
+            window(SYSTEM, 25, rect(1318.0, 0.0, 154.0, 33.0)),
+            menu_bar(1470.0, 33.0),
+            window(DOCK, 20, all),
+            window(SYSTEM, -2_147_483_603, all),
+            window(DOCK, -2_147_483_624, all),
+            window(SYSTEM, -2_147_483_626, all),
+        ]
+    }
+
+    fn with(mut windows: Vec<Listed>, more: Listed) -> Vec<Listed> {
+        windows.push(more);
+        windows
+    }
+
+    #[test]
+    fn desktop_dock_and_wallpaper_do_not_count() {
+        for immersed in [false, true] {
+            assert!(!is_covered(&desktop(), &notched(), &apps(immersed)));
+        }
+        // Mission Control adds more Dock windows and may hide the menu bar.
+        let mission = [window(DOCK, 18, rect(0.0, 0.0, 1470.0, 956.0))];
+        assert!(!is_covered(&mission, &notched(), &apps(false)));
+    }
+
+    #[test]
+    fn a_zoomed_window_does_not_count() {
+        for bounds in [
+            rect(0.0, 34.0, 1470.0, 818.0),
+            // With the Dock hidden it reaches the bottom.
+            rect(0.0, 34.0, 1470.0, 922.0),
+            rect(0.0, 33.0, 1470.0, 923.0),
+        ] {
+            let windows = with(desktop(), window(APP, 0, bounds));
+            assert!(!is_covered(&windows, &notched(), &apps(false)));
+        }
+        let windows = [
+            menu_bar(1920.0, 25.0),
+            window(APP, 0, rect(0.0, 25.0, 1920.0, 1055.0)),
+        ];
+        assert!(!is_covered(&windows, &plain(), &apps(false)));
+    }
+
+    #[test]
+    fn a_zoomed_window_does_not_count_when_the_menu_bar_hides_itself() {
+        let ground = Ground {
+            menu_bar_expected: false,
+            ..notched()
+        };
+        let windows = [window(APP, 0, rect(0.0, 32.0, 1470.0, 924.0))];
+        assert!(!is_covered(&windows, &ground, &apps(false)));
+        assert!(is_covered(&windows, &ground, &apps(true)));
+        let ground = Ground {
+            menu_bar_expected: false,
+            ..plain()
+        };
+        let windows = [window(APP, 0, rect(0.0, 0.0, 1920.0, 1080.0))];
+        assert!(!is_covered(&windows, &ground, &apps(false)));
+        assert!(is_covered(&windows, &ground, &apps(true)));
+    }
+
+    #[test]
+    fn native_fullscreen_with_and_without_a_notch_counts() {
+        let below = [window(APP, 0, rect(0.0, 32.0, 1470.0, 924.0))];
+        assert!(is_covered(&below, &notched(), &apps(false)));
+        assert!(is_covered(&below, &notched(), &apps(true)));
+        let whole = [window(APP, 0, rect(0.0, 0.0, 1920.0, 1080.0))];
+        assert!(is_covered(&whole, &plain(), &apps(false)));
+        // Also when another app has the focus.
+        let other = [window(OTHER, 0, rect(0.0, 0.0, 1920.0, 1080.0))];
+        assert!(is_covered(&other, &plain(), &apps(false)));
+    }
+
+    #[test]
+    fn native_fullscreen_keeping_the_menu_bar_counts() {
+        let windows = [
+            menu_bar(1470.0, 33.0),
+            window(APP, 0, rect(0.0, 33.0, 1470.0, 923.0)),
+        ];
+        assert!(is_covered(&windows, &notched(), &apps(true)));
+    }
+
+    #[test]
+    fn split_view_counts() {
+        let windows = [
+            window(APP, 0, rect(0.0, 32.0, 733.0, 924.0)),
+            window(OTHER, 0, rect(737.0, 32.0, 733.0, 924.0)),
+        ];
+        assert!(is_covered(&windows, &notched(), &apps(true)));
+        assert!(!is_covered(&windows, &notched(), &apps(false)));
+    }
+
+    #[test]
+    fn a_borderless_game_on_a_high_layer_counts() {
+        let all = rect(0.0, 0.0, 1470.0, 956.0);
+        for layer in [25, 1000, 2_147_483_628] {
+            let windows = with(desktop(), window(APP, layer, all));
+            assert!(is_covered(&windows, &notched(), &apps(false)));
+        }
+    }
+
+    #[test]
+    fn clear_overlays_and_own_windows_do_not_count() {
+        let all = rect(0.0, 0.0, 1470.0, 956.0);
+        let windows = with(desktop(), window(OTHER, 1000, all));
+        assert!(!is_covered(&windows, &notched(), &apps(false)));
+        let own = [window(OWN, 0, all), window(OWN, 25, all)];
+        assert!(!is_covered(&own, &notched(), &apps(true)));
+        let hidden = Listed {
+            alpha: 0.0,
+            ..window(APP, 0, all)
+        };
+        assert!(!is_covered(&[hidden], &notched(), &apps(true)));
+    }
+
+    #[test]
+    fn fullscreen_on_another_display_does_not_count() {
+        let second = rect(1470.0, -124.0, 1920.0, 1080.0);
+        let windows = with(desktop(), window(APP, 0, second));
+        assert!(!is_covered(&windows, &notched(), &apps(true)));
+        // But it does for an island on that display.
+        let ground = Ground {
+            frame: second,
+            ..plain()
+        };
+        assert!(is_covered(&windows, &ground, &apps(true)));
+    }
+
+    #[test]
+    fn screens_are_found_and_converted() {
+        let frame = rect(0.0, 0.0, 1470.0, 956.0);
+        assert!(on_screen(frame, NSPoint::new(0.0, 956.0)));
+        assert!(!on_screen(frame, NSPoint::new(1470.0, 500.0)));
+        assert!(!on_screen(frame, NSPoint::new(10.0, 0.0)));
+        let above = flipped(rect(0.0, 956.0, 1920.0, 1080.0), 956.0);
+        assert_eq!(above, rect(0.0, -1080.0, 1920.0, 1080.0));
     }
 }
