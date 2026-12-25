@@ -403,6 +403,7 @@ dependencies = [
  "rustix",
  "smithay-client-toolkit",
  "windows",
+ "windows-core",
  "x11rb",
 ]
 

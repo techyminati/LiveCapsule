@@ -8,7 +8,10 @@
 //! timed waits, and an idle island blocks until a message arrives. The pointer
 //! is polled only while it rests on visible pixels outside the hit region, or,
 //! slowly, while the island has to follow it between monitors.
+//!
+//! Files are dragged in and out with OLE, see `drag.rs`.
 
+mod drag;
 mod fullscreen;
 mod logic;
 mod screen;
@@ -16,11 +19,11 @@ mod surface;
 mod window;
 
 use self::fullscreen::{Watcher, WINDOW_CHANGED};
-use self::logic::Tracker;
+use self::logic::{Input, Tracker};
 use self::screen::Screen;
-use self::window::Window;
+use self::window::{Event, Window};
 use ::windows::core::PCWSTR;
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
 use ::windows::Win32::Graphics::Dwm::DwmFlush;
 use ::windows::Win32::System::Threading::{
     CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
@@ -30,8 +33,10 @@ use ::windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINE
 use ::windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use ::windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use ::windows::Win32::UI::WindowsAndMessaging::*;
-use capsule_core::{BuildIsland, Display, Flow, Island, NextFrame, PointerEvent, Waker};
+use capsule_core::{BuildIsland, Display, FileDrag, Flow, Island, NextFrame, PointerEvent, Waker};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -54,7 +59,11 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     {
         log::debug!("DPI awareness not changed: {e}");
     }
+    // Declared before `window`, so OLE is left after the window is destroyed.
+    let _ole = drag::Ole::new();
     let window = Window::new()?;
+    // Declared after `window`, so it is revoked while the window still exists.
+    let _drop_target = drag::DropTarget::register(window.hwnd);
     let timer = Timer::new();
     // Reports when another application comes to the front, which is when
     // another topmost window can cover the island.
@@ -102,12 +111,34 @@ fn event_loop(
             placement = island.placement();
         }
         let inputs = std::mem::take(&mut *shared.inputs.borrow_mut());
+        // Set once a drag out has taken the press over, with whatever else
+        // was recorded of it.
+        let mut lifted = false;
         for input in inputs {
-            let region = shared.region.get();
-            tracker.handle(input, region, &mut |event| {
-                deliver(island, event);
-                shared.region.set(island.hit_region());
-            });
+            match input {
+                Event::Files(event) => {
+                    island.files(event, Instant::now());
+                    shared.region.set(island.hit_region());
+                }
+                Event::Mouse(_) if lifted => {}
+                Event::Mouse(input) => {
+                    let held = tracker.is_down() && matches!(input, Input::Move { .. });
+                    let region = shared.region.get();
+                    let mut files = None;
+                    tracker.handle(input, region, &mut |event| {
+                        deliver(island, event);
+                        shared.region.set(island.hit_region());
+                        if held {
+                            files = island.take_drag();
+                        }
+                    });
+                    if let Some(files) = files {
+                        tracker.lift();
+                        drag_out(window, screen, island, &files);
+                        lifted = true;
+                    }
+                }
+            }
         }
         if shared.relayout.replace(false) || screen.misplaced(window, placement.display) {
             screen.rebuild(window, placement.display);
@@ -234,16 +265,66 @@ fn sync_pointer(screen: &Screen, window: &Window, tracker: &mut Tracker, island:
         shared.set_pass_through(window.hwnd, false);
         return;
     };
-    let pixel = (cursor.x - screen.position.0, cursor.y - screen.position.1);
-    let point = logic::to_logical(pixel, screen.scale);
+    let (pixel, point) = locate(screen, cursor);
     tracker.resync(point, shared.region.get(), &mut |event| {
         deliver(island, event);
         shared.region.set(island.hit_region());
     });
+    pass_through(screen, window, pixel, point);
+}
+
+/// The pointer in the window's physical and logical pixels.
+fn locate(screen: &Screen, cursor: POINT) -> ((i32, i32), (f32, f32)) {
+    let pixel = (cursor.x - screen.position.0, cursor.y - screen.position.1);
+    (pixel, logic::to_logical(pixel, screen.scale))
+}
+
+fn pass_through(screen: &Screen, window: &Window, pixel: (i32, i32), point: (f32, f32)) {
+    let shared = &*window.shared;
     let alpha = logic::alpha_at(screen.surface.pixels(), screen.surface.size(), pixel);
     let through =
         !shared.pressed.get() && logic::wants_pass_through(shared.region.get(), point, alpha);
     shared.set_pass_through(window.hwnd, through);
+}
+
+/// Hands the press over to the system's drag loop, which returns once the files
+/// are dropped or the drag is given up.
+fn drag_out(window: &Window, screen: &mut Screen, island: &mut dyn Island, files: &[PathBuf]) {
+    let shared = &*window.shared;
+    // Cleared first: releasing sends WM_CAPTURECHANGED synchronously. When the
+    // button is up already there is nothing to drag, and starting a loop would
+    // drop the files wherever the pointer happens to be.
+    let taken = shared.pressed.replace(false) && {
+        // SAFETY: releases the capture taken on button down.
+        let _ = unsafe { ReleaseCapture() };
+        shared.dragging_out.set(true);
+        let frame = screen.frame;
+        // Keeps the island moving. It also keeps input passing through the
+        // right places, so that our own files cannot fall through the island.
+        let mut tick = || {
+            let now = Instant::now();
+            let due = match island.next_frame(now) {
+                NextFrame::Now => true,
+                NextFrame::At(at) => now >= at,
+                NextFrame::Idle => false,
+            };
+            if due {
+                screen.draw(window, island, now);
+                shared.region.set(island.hit_region());
+            }
+            if let Some(cursor) = screen::cursor() {
+                let (pixel, point) = locate(screen, cursor);
+                pass_through(screen, window, pixel, point);
+            }
+        };
+        let taken = shared.while_ticking(window.hwnd, frame, &mut tick, || {
+            drag::offer(window.hwnd, files)
+        });
+        shared.dragging_out.set(false);
+        taken
+    };
+    island.files(FileDrag::Ended { taken }, Instant::now());
+    shared.region.set(island.hit_region());
 }
 
 /// What the waker shares with the window thread.
