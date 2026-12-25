@@ -13,14 +13,22 @@ repository.workspace = true
 capsule-core.workspace = true
 log.workspace = true
 
-# The Linux parsers are also tested on other hosts.
+# The Linux parsers and calendar links are also tested on other hosts.
 [dev-dependencies]
 base64 = "0.22"
+calcard = { version = "0.3", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 percent-encoding = "2"
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 base64 = "0.22"
+# iCalendar parsing and recurrence for calendar links. Its default feature is
+# for JMAP, which is not needed.
+calcard = { version = "0.3", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 serde.workspace = true
 zbus = "5"
 percent-encoding = "2"
@@ -28,6 +36,9 @@ libc = "0.2"
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+calcard = { version = "0.3", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 # The `implement` macro refers to this crate by name.
 windows-core = "0.61"
 windows = { workspace = true, features = [
@@ -57,5 +68,18 @@ windows = { workspace = true, features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 base64 = "0.22"
 capsule-mediaremote = { path = "../capsule-mediaremote" }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-event-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "EKCalendar",
+  "EKCalendarItem",
+  "EKEvent",
+  "EKEventStore",
+  "EKObject",
+  "EKParticipant",
+  "EKTypes",
+] }
 objc2-foundation = "0.3"
 serde_json.workspace = true
