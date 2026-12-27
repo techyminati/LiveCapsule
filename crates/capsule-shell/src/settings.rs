@@ -111,6 +111,7 @@ mod tests {
         assert!(settings.show_island);
         assert!(!settings.show_lens);
         assert!(!settings.hide_when_idle);
+        assert!(!settings.open_on_hover);
         assert!(!settings.update_automatically);
     }
 
@@ -122,6 +123,7 @@ mod tests {
             show_island: false,
             hide_when_idle: true,
             hide_in_fullscreen: false,
+            open_on_hover: true,
             display: capsule_core::Display::Pointer,
             show_song_titles: false,
             show_downloads: false,

@@ -937,6 +937,15 @@ impl Model {
         self.privacy = privacy;
     }
 
+    /// Whether a click on the pill opens a card. With an alert up it does
+    /// something else, and a download has no card.
+    pub fn opens_card(&self) -> bool {
+        self.card.is_none()
+            && self.alert.is_none()
+            && self.held.is_none()
+            && self.going_on().next() != Some(Activity::Download)
+    }
+
     /// A click on the pill itself.
     pub fn click_pill(&mut self, now: Instant) {
         if self.alert.is_some_and(|(a, _)| a.is_timer()) {

@@ -30,6 +30,7 @@ pub enum TrayAction {
     ShowOn(Display),
     ToggleHideWhenIdle,
     ToggleHideInFullscreen,
+    ToggleOpenOnHover,
     ToggleSongTitles,
     ToggleLens,
     ToggleDownloads,
@@ -273,6 +274,7 @@ fn options() -> Vec<Entry> {
     let mut entries = vec![
         entry(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
         entry(TrayAction::ToggleHideInFullscreen, "Hide in Fullscreen"),
+        entry(TrayAction::ToggleOpenOnHover, "Open on Hover"),
         entry(TrayAction::ToggleSongTitles, "Show Song Titles"),
         entry(TrayAction::ToggleLens, "Show Camera Lens"),
         Entry::Separator,
@@ -572,6 +574,7 @@ fn fixed_actions() -> Vec<TrayAction> {
         TrayAction::ShowOn(Display::Pointer),
         TrayAction::ToggleHideWhenIdle,
         TrayAction::ToggleHideInFullscreen,
+        TrayAction::ToggleOpenOnHover,
         TrayAction::ToggleSongTitles,
         TrayAction::ToggleLens,
         TrayAction::ToggleDownloads,
@@ -658,6 +661,7 @@ fn id(action: &TrayAction) -> String {
         TrayAction::ShowOn(Display::Pointer) => "display-pointer".into(),
         TrayAction::ToggleHideWhenIdle => "hide_when_idle".into(),
         TrayAction::ToggleHideInFullscreen => "hide_in_fullscreen".into(),
+        TrayAction::ToggleOpenOnHover => "open_on_hover".into(),
         TrayAction::ToggleSongTitles => "song_titles".into(),
         TrayAction::ToggleLens => "lens".into(),
         TrayAction::ToggleDownloads => "downloads".into(),
@@ -809,6 +813,7 @@ fn enabled(action: &TrayAction, state: &TrayState) -> bool {
         | TrayAction::ShowOn(_)
         | TrayAction::ToggleHideWhenIdle
         | TrayAction::ToggleHideInFullscreen
+        | TrayAction::ToggleOpenOnHover
         | TrayAction::ToggleSongTitles
         | TrayAction::ToggleLens => state.settings.show_island,
         TrayAction::StartTimer(_)
@@ -916,6 +921,7 @@ fn checked(action: &TrayAction, state: &TrayState) -> Option<bool> {
         TrayAction::ShowOn(display) => Some(settings.display == *display),
         TrayAction::ToggleHideWhenIdle => Some(settings.hide_when_idle),
         TrayAction::ToggleHideInFullscreen => Some(settings.hide_in_fullscreen),
+        TrayAction::ToggleOpenOnHover => Some(settings.open_on_hover),
         TrayAction::ToggleSongTitles => Some(settings.show_song_titles),
         TrayAction::ToggleLens => Some(settings.show_lens),
         TrayAction::ToggleMicrophone => Some(state.microphone == Some(true)),
@@ -1420,6 +1426,7 @@ mod tests {
         assert_eq!(shows(TrayAction::ToggleOpenAtLogin), Some(true));
         assert_eq!(shows(TrayAction::ToggleHideWhenIdle), Some(false));
         assert_eq!(shows(TrayAction::ToggleHideInFullscreen), Some(true));
+        assert_eq!(shows(TrayAction::ToggleOpenOnHover), Some(false));
         assert_eq!(shows(TrayAction::ShowOn(Display::Main)), Some(false));
         assert_eq!(shows(TrayAction::ShowOn(Display::Pointer)), Some(true));
         assert_eq!(shows(TrayAction::Quit), None);

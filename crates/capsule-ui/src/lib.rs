@@ -57,6 +57,11 @@ impl Shown {
     }
 }
 
+/// How long the pointer rests on the pill before its card opens by itself, and
+/// how long that card then ignores a click that was meant for the pill.
+const REST: Duration = Duration::from_millis(300);
+const MEANT: Duration = Duration::from_millis(400);
+
 /// What the buttons on the home card start.
 const FOCUS: FocusPlan = FocusPlan {
     work: Duration::from_secs(25 * 60),
@@ -184,6 +189,12 @@ pub struct IslandView {
     pointer: Option<(f32, f32)>,
     pressed: Option<Control>,
     pressed_at: (f32, f32),
+    /// When a pointer that rests on the pill opens its card.
+    open_at: Option<Instant>,
+    /// The pointer has clicked since it came to the pill, so it knows how to.
+    clicked: bool,
+    /// A card that opened by itself takes no clicks before this.
+    deaf_until: Option<Instant>,
     expanded_since: Option<Instant>,
     title_overflow: f32,
 }
@@ -254,6 +265,9 @@ impl IslandView {
             pointer: None,
             pressed: None,
             pressed_at: (0.0, 0.0),
+            open_at: None,
+            clicked: false,
+            deaf_until: None,
             expanded_since: None,
             title_overflow: 0.0,
         };
@@ -647,6 +661,7 @@ impl IslandView {
         self.step(now);
         self.settings = settings;
         self.model.show_titles = settings.show_song_titles;
+        self.open_at = None;
         self.refresh(now);
     }
 
@@ -666,16 +681,21 @@ impl IslandView {
                 self.scrub_to(x);
                 let inside = self.hit_region().contains(x, y);
                 self.model.pointer_inside(inside, now);
+                self.rest(now);
             }
             PointerEvent::Left => {
                 self.pointer = None;
                 self.pressed = None;
+                self.rest(now);
                 self.model.pointer_inside(false, now);
             }
             PointerEvent::Down { x, y } => {
                 self.pointer = Some((x, y));
-                self.pressed = self.control_at(x, y);
+                let deaf = self.deaf_until.is_some_and(|t| now < t);
+                self.pressed = self.control_at(x, y).filter(|_| !deaf);
                 self.pressed_at = (x, y);
+                self.clicked = true;
+                self.open_at = None;
                 if self.pressed == Some(Control::Progress) {
                     self.model.scrub = Some(0);
                     self.scrub_to(x);
@@ -699,8 +719,35 @@ impl IslandView {
         command
     }
 
+    /// Follows a pointer that has moved, and opens nothing itself.
+    fn rest(&mut self, now: Instant) {
+        // Only where a click opens the card: at the pill's end it may mute.
+        let on_pill = self.hover() == Some(Control::Pill);
+        self.clicked &= on_pill;
+        let may = self.settings.open_on_hover && !self.clicked && self.model.opens_card();
+        if !on_pill || !may {
+            self.open_at = None;
+        } else if self.open_at.is_none() {
+            self.open_at = Some(now + REST);
+        }
+    }
+
+    /// Opens the card of a pill that the pointer has rested on for long enough.
+    fn open_rested(&mut self, now: Instant) {
+        if self.open_at.is_none_or(|t| now < t) {
+            return;
+        }
+        self.open_at = None;
+        // An alert may have come up since.
+        if !self.hidden && self.hover() == Some(Control::Pill) && self.model.opens_card() {
+            self.model.click_pill(now);
+            self.deaf_until = Some(now + MEANT);
+        }
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.step(now);
+        self.open_rested(now);
         self.sync(now);
         self.stale = false;
         if self.face.owns() {
@@ -842,6 +889,7 @@ impl IslandView {
         let presentation = self.model.presentation();
         let mut next = self.model.next_deadline(now);
         let mut at = |time: Instant| next = Some(next.map_or(time, |n| n.min(time)));
+        self.open_at.into_iter().for_each(&mut at);
         if self.settings.hide_when_idle && !self.hidden {
             self.model.quiet_at().into_iter().for_each(&mut at);
         }
@@ -952,13 +1000,13 @@ impl IslandView {
         self.model.tick(now);
     }
 
-    /// Points every animation at what the model now says.
     /// `sync` after news, which may change what is on show without moving it.
     fn refresh(&mut self, now: Instant) {
         self.stale = true;
         self.sync(now);
     }
 
+    /// Points every animation at what the model now says.
     fn sync(&mut self, now: Instant) {
         if self.reminding && !self.off() && self.model.announce(now) {
             self.reminding = false;
@@ -972,6 +1020,7 @@ impl IslandView {
         if self.hidden {
             // It may come back under a pointer that has long moved on.
             self.pointer = None;
+            self.open_at = None;
         }
         let visible = !self.hidden && presentation.shows_music();
         if let Some(meeting) = self.model.meeting() {
@@ -1636,6 +1685,146 @@ mod tests {
         let (x, y) = home_button(&view, Control::Microphone);
         view.set_microphone(None, start);
         assert_ne!(view.control_at(x, y), Some(Control::Microphone));
+    }
+
+    fn hover_view(now: Instant) -> IslandView {
+        let settings = Settings {
+            open_on_hover: true,
+            ..Settings::default()
+        };
+        IslandView::new(settings, false, now)
+    }
+
+    fn point(view: &mut IslandView, x: f32, y: f32, now: Instant) {
+        view.pointer(PointerEvent::Moved { x, y }, now);
+    }
+
+    #[test]
+    fn resting_on_the_pill_opens_its_card_if_asked_to() {
+        let start = Instant::now();
+        // Not unless it was turned on.
+        let mut plain = view(start);
+        point(&mut plain, 210.0, 20.0, start);
+        run(&mut plain, start, 3000);
+        assert_eq!(plain.model.presentation(), Presentation::Idle);
+
+        let mut view = hover_view(start);
+        point(&mut view, 210.0, 20.0, start);
+        let now = run(&mut view, start, 200);
+        assert!(!view.at_home());
+        // Moving about on the pill does not start over.
+        point(&mut view, 214.0, 22.0, now);
+        let now = run(&mut view, now, 160);
+        assert!(view.at_home());
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2500);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+
+        // The song's card does the same.
+        view.set_media(Some(track("a")), now);
+        let now = run(&mut view, now, 5000);
+        point(&mut view, 210.0, 20.0, now);
+        run(&mut view, now, 500);
+        assert_eq!(view.model.presentation(), Presentation::Expanded);
+    }
+
+    #[test]
+    fn a_pill_that_settled_wakes_up_to_open() {
+        let start = Instant::now();
+        let mut view = hover_view(start);
+        // With nothing to animate, only the wait is left to schedule a frame.
+        view.reduced_motion = true;
+        point(&mut view, 210.0, 20.0, start);
+        let now = run(&mut view, start, 100);
+        assert_eq!(view.next_frame(now), NextFrame::At(start + REST));
+    }
+
+    #[test]
+    fn passing_over_the_pill_opens_nothing() {
+        let start = Instant::now();
+        let mut view = hover_view(start);
+        point(&mut view, 210.0, 20.0, start);
+        let now = run(&mut view, start, 150);
+        view.pointer(PointerEvent::Left, now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+        // Coming back waits from the beginning.
+        point(&mut view, 210.0, 20.0, now);
+        let now = run(&mut view, now, 200);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+        run(&mut view, now, 200);
+        assert!(view.at_home());
+    }
+
+    #[test]
+    fn resting_only_ever_opens_a_card() {
+        let start = Instant::now();
+        let rest = |prepare: &dyn Fn(&mut IslandView)| {
+            let mut view = hover_view(start);
+            prepare(&mut view);
+            let now = run(&mut view, start, 100);
+            let before = view.model.presentation();
+            point(&mut view, 210.0, 20.0, now);
+            run(&mut view, now, 1000);
+            assert_eq!(view.model.presentation(), before);
+            view
+        };
+        // A click would install this one.
+        rest(&|view| {
+            let release = Release {
+                version: "9.0.0".into(),
+                url: String::new(),
+            };
+            view.set_release(Some(release), start);
+            view.remind(start);
+        });
+        rest(&|view| view.set_downloads(vec![download(45, Some(100))], start));
+        // And this would mute.
+        let view = rest(&|view| {
+            let privacy = Privacy {
+                microphone: true,
+                camera: false,
+            };
+            view.set_privacy(privacy, start);
+            view.set_microphone(Some(false), start);
+        });
+        assert_eq!(view.model.microphone, Some(false));
+    }
+
+    #[test]
+    fn a_click_while_the_card_opens_by_itself_does_nothing_more() {
+        let start = Instant::now();
+        let mut view = hover_view(start);
+        let files = vec!["/nowhere/a.pdf".into(), "/nowhere/b.pdf".into()];
+        for file in files {
+            let drop = FileDrag::Dropped {
+                x: 210.0,
+                y: 20.0,
+                files: vec![file],
+            };
+            view.files(drop, start);
+        }
+        view.files(FileDrag::Left, start);
+        let now = run(&mut view, start, 6000);
+        assert_eq!(view.model.presentation(), Presentation::Shelf);
+        // Where the first file will be once the card is open.
+        let tile = scene::tile_place(0);
+        let card = view.stage.card();
+        let at = (card.0 + tile.x + 25.0, card.1 + tile.y + 20.0);
+        point(&mut view, 210.0, 20.0, now);
+        let now = run(&mut view, now, 330);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        assert_eq!(click(&mut view, at.0, at.1, now), None);
+        let now = run(&mut view, now, 500);
+        assert!(click(&mut view, at.0, at.1, now).is_some());
+
+        // A click before that opens it at once, and only once.
+        let mut view = hover_view(start);
+        point(&mut view, 210.0, 20.0, start);
+        click(&mut view, 210.0, 20.0, start);
+        assert!(view.at_home());
+        assert_eq!(view.open_at, None);
     }
 
     #[test]

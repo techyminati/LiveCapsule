@@ -415,6 +415,9 @@ impl App {
             TrayAction::ToggleHideInFullscreen => {
                 self.change(now, |s| s.hide_in_fullscreen = !s.hide_in_fullscreen);
             }
+            TrayAction::ToggleOpenOnHover => {
+                self.change(now, |s| s.open_on_hover = !s.open_on_hover);
+            }
             TrayAction::ToggleSongTitles => {
                 self.change(now, |s| s.show_song_titles = !s.show_song_titles);
             }

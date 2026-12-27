@@ -246,6 +246,9 @@ One spring drives width, height, and radius together, so the shape always reads 
   expand, and leaves within 120 ms on collapse.
 - Waveform bars move only while playing and settle into the resting diamond when paused.
 - Leaving the expanded island collapses it after 450 ms. Returning cancels that. Scrubbing holds it open.
+- With Open on Hover, a pointer that stays on the pill for 300 ms opens its card. It never does what else a click can do:
+  with an alert up, a download, or the microphone's end of the pill, nothing opens. For 400 ms after, the card
+  ignores presses, because they were meant for the pill.
 - With reduced motion: no overshoot, no travel, no blur, 150 ms cross-fades, and a static waveform.
 
 ## Type

@@ -100,6 +100,8 @@ pub struct Settings {
     /// Show the island only while it has something to say.
     pub hide_when_idle: bool,
     pub hide_in_fullscreen: bool,
+    /// Open the pill's card when the pointer rests on it, without a click.
+    pub open_on_hover: bool,
     pub display: Display,
     /// Show the title and artist for a moment when the song changes.
     pub show_song_titles: bool,
@@ -124,6 +126,7 @@ impl Default for Settings {
             show_island: true,
             hide_when_idle: false,
             hide_in_fullscreen: true,
+            open_on_hover: false,
             display: Display::Main,
             show_song_titles: true,
             show_downloads: true,

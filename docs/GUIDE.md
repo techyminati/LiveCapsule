@@ -45,6 +45,8 @@ They're all in the tray menu, under Options.
   after. Off by default.
 - **Hide in Fullscreen**: the pill gets out of the way of fullscreen videos, games and slides. The one
   exception is a timer or focus round you started, which still tells you when it's done. On by default.
+- **Open on Hover**: rest your pointer on the pill for a moment and it opens, no click needed. Everything else, like
+  installing an update or muting the mic, still takes a click. Off by default.
 - **Show Song Titles**: the title and artist when the song changes. On by default.
 - **Show Downloads**: your browser's downloads. On by default.
 - **Show Meetings**: reads your calendar. On by default. On a Mac, the system asks for your permission the
