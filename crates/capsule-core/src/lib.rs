@@ -106,7 +106,7 @@ pub struct Settings {
     /// Reads the person's calendar. macOS asks for permission first; the other
     /// systems have nothing to read until someone gives them a link.
     pub show_meetings: bool,
-    /// Contacts GitHub once a day.
+    /// Contacts GitHub every few hours.
     pub check_for_updates: bool,
     /// Installs a newer version as soon as there is a good moment. Means
     /// nothing while `check_for_updates` is off.

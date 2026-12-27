@@ -30,6 +30,9 @@ enum Message {
     Tray(TrayAction),
 }
 
+/// How long after the start an update may first be installed unasked.
+const SETTLE: Duration = Duration::from_secs(60);
+
 struct App {
     view: IslandView,
     messages: Receiver<Message>,
@@ -54,6 +57,8 @@ struct App {
     record: Record,
     saved: Record,
     alarm: Option<u64>,
+    /// Before this, the backends may not have reported what is going on.
+    settled: Instant,
     tray: Option<Tray>,
     tray_state: TrayState,
 }
@@ -132,6 +137,7 @@ impl App {
             saved: record.clone(),
             record,
             alarm: None,
+            settled: now + SETTLE,
             tray,
             tray_state,
         })
@@ -259,7 +265,9 @@ impl App {
             );
             if unasked || self.updating.is_some() {
                 self.view.forget_reminder();
-                if unasked && !self.busy(now).any() {
+                if unasked && now < self.settled {
+                    alarm = Some(now_ms() + (self.settled - now).as_millis() as u64);
+                } else if unasked && !self.busy(now).any() {
                     self.start_update(true, now);
                 }
             } else if !self.view.reminding() {

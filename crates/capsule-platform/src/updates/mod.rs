@@ -2,7 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Looks for a newer release on GitHub, once a day. It reads where the "latest
+//! Looks for a newer release on GitHub, every four hours. It reads where the "latest
 //! release" page leads, which is the page of the newest tag, and sends nothing
 //! about this computer. Installs that release when someone asks for it.
 
@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
-const DAILY: Duration = Duration::from_secs(24 * 3600);
+const INTERVAL: Duration = Duration::from_secs(4 * 3600);
 /// After a failure, such as when there is no network yet.
 const RETRY: Duration = Duration::from_secs(1800);
 
@@ -42,7 +42,7 @@ fn run(events: &Sender<PlatformEvent>, switched: &Receiver<bool>, current: &str)
                             return;
                         }
                     }
-                    DAILY
+                    INTERVAL
                 }
                 Err(error) => {
                     log::info!("could not look for a new version: {error}");
