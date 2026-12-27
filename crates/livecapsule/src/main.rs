@@ -12,7 +12,7 @@ mod face;
 use capsule_core::*;
 use capsule_platform::{alarm, calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
-    autostart, instance, motion, open,
+    autostart, clock, instance, motion, open,
     reminder::{self, Busy, Record},
     restart::{restart, UPDATED},
     settings,
@@ -67,6 +67,8 @@ struct App {
     alarm: Option<u64>,
     /// Before this, the backends may not have reported what is going on.
     settled: Instant,
+    /// The minute that the clock on the island reads, since the epoch.
+    minute: u64,
     tray: Option<Tray>,
     tray_state: TrayState,
 }
@@ -150,6 +152,7 @@ impl App {
             record,
             alarm: None,
             settled: now + SETTLE,
+            minute: 0,
             tray,
             tray_state,
         })
@@ -539,7 +542,12 @@ impl Island for App {
     }
 
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
-        self.view.set_clock(now, now_ms());
+        let wall = now_ms();
+        self.view.set_clock(now, wall);
+        if self.view.at_home() && self.minute != wall / 60_000 {
+            self.minute = wall / 60_000;
+            self.view.set_today(clock::today());
+        }
         self.view.draw(canvas, now);
         // An alert, a card, or a timer may just have ended.
         self.follow_update(now);

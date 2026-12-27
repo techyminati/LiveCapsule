@@ -6,7 +6,9 @@
 
 use crate::files::Tile;
 use crate::model::{Activity, Alert, Phase, SHELF_ROOM};
-use capsule_core::{Canvas, Meeting, Notch, NowPlaying, OutputKind, Rect, Volume, WINDOW_WIDTH};
+use capsule_core::{
+    Canvas, Meeting, Notch, NowPlaying, OutputKind, PowerState, Rect, Today, Volume, WINDOW_WIDTH,
+};
 use capsule_draw::{
     artwork::Artwork,
     glyph::{self, Glyph},
@@ -46,6 +48,11 @@ const TILE: f32 = 47.0;
 const TILE_STEP: f32 = 57.0;
 /// The button that takes a stack off the shelf.
 pub const REMOVE_RADIUS: f32 = 10.0;
+/// The home card, its row of buttons, and what is left around them. That keeps
+/// their round ends concentric with the card's corners.
+const HOME_HEIGHT: f32 = 130.0;
+const HOME_INSET: f32 = 15.0;
+const HOME_BUTTON: f32 = 36.0;
 /// The part of a pill's right end that mutes the microphone.
 pub const MIC_ZONE: f32 = 28.0;
 /// What the artwork and the waveform take from a pill with titles.
@@ -115,9 +122,9 @@ impl Stage {
         }
     }
 
-    pub fn note(&self) -> (f32, f32) {
-        self.notch
-            .map_or((150.0, 30.0), |n| (n.width + 12.0, n.height + 28.0))
+    /// Anything taller than this is a card on its way.
+    pub fn tall(&self) -> f32 {
+        self.rest() + 38.0
     }
 
     pub fn expanded(&self) -> (f32, f32) {
@@ -126,6 +133,10 @@ impl Stage {
 
     pub fn short_card(&self) -> (f32, f32) {
         (EXPANDED.0, SHORT_HEIGHT + self.drop())
+    }
+
+    pub fn home_card(&self) -> (f32, f32) {
+        (EXPANDED.0, HOME_HEIGHT + self.drop())
     }
 
     pub fn shelf_card(&self) -> (f32, f32) {
@@ -284,7 +295,9 @@ pub struct Frame<'a> {
     pub meeting_card_alpha: f32,
     pub dot: Color,
     pub dot_alpha: f32,
-    pub note_alpha: f32,
+    pub today: &'a Today,
+    pub power: Option<PowerState>,
+    pub home_alpha: f32,
     /// The size of the open card, or of the last one.
     pub card: (f32, f32),
     /// That card is the music's, which the artwork travels to.
@@ -310,6 +323,7 @@ pub struct Frame<'a> {
     pub dragging: Option<usize>,
     /// The microphone, if it can be muted.
     pub muted: bool,
+    pub can_mute: bool,
     /// 0 shows the privacy dot, 1 the microphone in its place.
     pub badge: f32,
     /// How far play and pause have changed places.
@@ -340,6 +354,10 @@ pub enum Control {
     Cancel,
     Join,
     Microphone,
+    /// Rounds of focus, a short timer, and the shelf, from the home card.
+    Focus,
+    Timer,
+    Shelf,
     Tile(usize),
     Remove(usize),
 }
@@ -698,7 +716,6 @@ impl Painter {
             return;
         };
         shape::fill(&mut target, &path, Color::BLACK, ts);
-        // "Not Playing" is centered right over it.
         // Some alerts have content where the lens sits.
         // From ten minutes up, the digits reach the lens.
         let long = frame.countdown.seconds >= 600 || frame.badge > 0.0;
@@ -721,7 +738,7 @@ impl Painter {
                 );
         // An island on its way in or out can be too small for it.
         let room = shape.width >= 40.0 && shape.height >= 8.0;
-        if frame.lens && room && frame.note_alpha < 0.5 && !covered && stage.notch.is_none() {
+        if frame.lens && room && !covered && stage.notch.is_none() {
             let y = shape.y + lerp(shape.height.min(30.0) / 2.0, 19.0, grown);
             lens(&mut target, WINDOW_WIDTH / 2.0 + 13.5, y, ts);
         }
@@ -740,6 +757,7 @@ impl Painter {
         self.timer_card(&mut target, frame, &path, ts);
         self.meeting_card(&mut target, frame, &path, ts);
         self.shelf_card(&mut target, frame, &path, ts);
+        self.home_card(&mut target, frame, &path, ts);
         self.activities(&mut target, frame, shape, &path, ts);
         indicator(&mut target, frame, shape, grown, ts);
     }
@@ -977,6 +995,85 @@ impl Painter {
         });
     }
 
+    /// What the island has to offer when nothing is going on.
+    fn home_card(&mut self, canvas: &mut PixmapMut, frame: &Frame<'_>, clip: &Path, ts: Transform) {
+        let alpha = frame.home_alpha;
+        if alpha <= 0.001 {
+            return;
+        }
+        let (blur, (x, y), inner) = on_card(frame, alpha, ts);
+        self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
+            let Today { time, half, date } = frame.today;
+            let left = x + 22.0;
+            let big = Style {
+                tabular: true,
+                ..style(34.0, 600, Color::WHITE)
+            };
+            text.draw(layer, time, &big, left, y + 35.0, None, inner);
+            let after = left + text.measure(time, &big) + 5.0;
+            let small = style(14.5, 600, gray(0x98));
+            text.draw(layer, half, &small, after, y + 40.5, None, inner);
+            let small = style(13.0, 500, gray(0x98));
+            text.draw(layer, date, &small, left, y + 60.5, None, inner);
+            if let Some(power) = frame.power {
+                let color = if power.charging {
+                    green()
+                } else if power.percent <= 20 {
+                    red()
+                } else {
+                    gray(0xdc)
+                };
+                let at = (x + EXPANDED.0 - 20.0, y + 35.0);
+                charge(text, layer, power.percent, color, at, inner);
+            }
+            for (control, place) in home_buttons(frame.can_mute) {
+                let size = if frame.pressed == Some(control) {
+                    frame.press
+                } else {
+                    1.0
+                };
+                let at = (
+                    x + place.x + place.width / 2.0,
+                    y + place.y + place.height / 2.0,
+                );
+                let (width, height) = (place.width * size, place.height * size);
+                let shape = Rect::new(at.0 - width / 2.0, at.1 - height / 2.0, width, height);
+                let (tint, back) = match control {
+                    Control::Focus => (indigo(), dimmed(indigo())),
+                    Control::Timer => (orange(), dimmed(orange())),
+                    Control::Microphone if frame.muted => (red(), dimmed(red())),
+                    _ => (Color::WHITE, Color::from_rgba8(0x33, 0x33, 0x36, 255)),
+                };
+                fill_rect(layer, shape, height / 2.0, back, inner);
+                let lit = match control {
+                    c if frame.pressed == Some(c) => 46,
+                    c if frame.hover == Some(c) => 26,
+                    _ => 0,
+                };
+                let light = Color::from_rgba8(255, 255, 255, lit);
+                fill_rect(layer, shape, height / 2.0, light, inner);
+                let (icon, word) = match control {
+                    Control::Focus => (Glyph::Moon, "Focus"),
+                    Control::Timer => (Glyph::Ring { fraction: 0.75 }, "5 min"),
+                    Control::Microphone => {
+                        let icon = Glyph::Microphone { muted: frame.muted };
+                        glyph::draw(layer, icon, at, size, tint, inner);
+                        continue;
+                    }
+                    _ => {
+                        picture_at(layer, Picture::Tray, at, 25.0 * size, 1.0, inner);
+                        continue;
+                    }
+                };
+                let words = style(14.5 * size, 600, tint);
+                let all = 16.0 + 6.0 + text.measure(word, &words);
+                let start = at.0 - all / 2.0;
+                glyph::draw(layer, icon, (start + 8.0, at.1), 0.9 * size, tint, inner);
+                text.draw(layer, word, &words, start + 22.0, at.1, None, inner);
+            }
+        });
+    }
+
     fn shelf_card(
         &mut self,
         canvas: &mut PixmapMut,
@@ -1135,22 +1232,6 @@ impl Painter {
                 alert_content(text, layer, frame, alert, (settled, middle), inner);
             });
         }
-        if frame.note_alpha > 0.001 {
-            self.layered(canvas, frame.note_alpha, 0.0, clip, ts, |text, layer| {
-                let white = style(12.5, 600, Color::WHITE);
-                let x = (WINDOW_WIDTH - text.measure("Not Playing", &white)) / 2.0;
-                let below = frame.stage.notch.map(|n| shape.y + n.height + 11.0);
-                text.draw(
-                    layer,
-                    "Not Playing",
-                    &white,
-                    x,
-                    below.unwrap_or(middle),
-                    None,
-                    ts,
-                );
-            });
-        }
     }
 }
 
@@ -1189,6 +1270,30 @@ pub fn tile_place(index: usize) -> Rect {
 pub fn remove_place(index: usize) -> (f32, f32) {
     let cell = tile_place(index);
     (cell.x + 7.0, cell.y + 5.0)
+}
+
+/// The home card's buttons, from its top-left corner. The two with a word share
+/// what the round ones leave.
+pub fn home_buttons(can_mute: bool) -> impl Iterator<Item = (Control, Rect)> {
+    const GAP: f32 = 8.0;
+    let round = if can_mute { 2 } else { 1 };
+    let row = EXPANDED.0 - 2.0 * HOME_INSET;
+    let wide = (row - (HOME_BUTTON + GAP) * round as f32 - GAP) / 2.0;
+    let mut x = HOME_INSET;
+    let y = HOME_HEIGHT - HOME_INSET - HOME_BUTTON;
+    let all = [
+        (Control::Focus, wide),
+        (Control::Timer, wide),
+        (Control::Shelf, HOME_BUTTON),
+        (Control::Microphone, HOME_BUTTON),
+    ];
+    all.into_iter()
+        .take(2 + round)
+        .map(move |(control, width)| {
+            let place = Rect::new(x, y, width, HOME_BUTTON);
+            x += width + GAP;
+            (control, place)
+        })
 }
 
 /// The microphone or its dot on a card, from the card's top-left corner.
@@ -1566,10 +1671,7 @@ fn indicator(canvas: &mut PixmapMut, frame: &Frame<'_>, shape: Rect, grown: f32,
     if frame.dot_alpha <= 0.001 {
         return;
     }
-    let mut middle = shape.y + shape.height / 2.0;
-    if let Some(n) = frame.stage.notch.filter(|_| frame.note_alpha >= 0.5) {
-        middle = shape.y + n.height + 11.0;
-    }
+    let middle = shape.y + shape.height / 2.0;
     let card = mic_on_card(frame.music_card);
     let x = shape.x + shape.width - lerp(lerp(6.0, 11.0, frame.badge), EXPANDED.0 - card.0, grown);
     let y = lerp(middle, shape.y + frame.stage.drop() + card.1, grown);

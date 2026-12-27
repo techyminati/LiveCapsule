@@ -16,7 +16,7 @@ const NOTCH: Notch = Notch {
     width: 179.0,
     height: 32.0,
 };
-const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
+const STATES: &str = "idle compact expanded paused charging low home home24 homehover homemuted homebare expanding longtitle \
      volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic \
      titles meeting meetingsoon meetingcard update updating updated updatefailed outputbattery focus focuscard break breakcard \
      focusdone longtimer download downloadunknown downloadalert downloaded downloadmusic shelf \
@@ -423,7 +423,20 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
                 };
                 view.set_privacy(privacy, start);
             }
-            "empty" => click(&mut view, start),
+            "home" | "home24" | "homehover" | "homemuted" | "homebare" => {
+                let half = if state == "home24" { "" } else { "AM" };
+                view.set_today(Today {
+                    time: if half.is_empty() { "21:41" } else { "9:41" }.into(),
+                    half: half.into(),
+                    date: "Wednesday, September 30".into(),
+                });
+                if state != "homebare" {
+                    view.set_power(power(80, state == "homemuted"), start);
+                    view.set_microphone(Some(state == "homemuted"), start);
+                    // Past the alert about the charger.
+                    run(&mut view, 4000);
+                }
+            }
             _ => view.set_media(Some(track(state)), start),
         }
     }
@@ -455,6 +468,11 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
             | "downloadalert"
             | "micmutedcard"
             | "playhover"
+            | "home"
+            | "home24"
+            | "homehover"
+            | "homemuted"
+            | "homebare"
     ) {
         click(&mut view, settled);
         view.pointer(PointerEvent::Moved { x: 210.0, y: 60.0 }, settled);
@@ -463,6 +481,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     let hover = match state {
         "playhover" => Some((210.0, 137.0)),
         "michover" => Some((264.0, 20.0)),
+        "homehover" => Some((110.0, 102.0)),
         "shelfhover" => Some((153.0, 45.0)),
         _ => None,
     };

@@ -54,6 +54,7 @@ These come from the real app running on each system, cropped to the top of the s
 - **File shelf**: drag files onto the pill, go somewhere else, and drag them out again.
 - **Downloads**: see how far your browser is, and click when it's done.
 - **Battery, volume and headphones**: a short look when something changes.
+- **A quick look**: click the empty pill for the time, date and battery, with buttons for focus, a timer, files and mute.
 - **Mic and camera**: a dot when something is using them. Click the orange one to mute the mic everywhere.
 
 On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else it floats just

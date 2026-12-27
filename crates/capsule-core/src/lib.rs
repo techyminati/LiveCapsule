@@ -219,6 +219,17 @@ pub struct Download {
     pub total: Option<u64>,
 }
 
+/// The time and date where the person is, in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Today {
+    /// Such as "9:41", or "21:41" on a 24-hour clock.
+    pub time: String,
+    /// "AM" or "PM", and empty on a 24-hour clock.
+    pub half: String,
+    /// Such as "Sunday, December 27".
+    pub date: String,
+}
+
 /// A download that is complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Downloaded {

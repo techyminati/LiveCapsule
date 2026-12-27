@@ -21,13 +21,16 @@ Everything the pill does, and how to change it. Face unlock has [a page of its o
   anything else that isn't a plain document only get shown in their folder.
 - An orange dot when something is using the mic, and a green one for the camera. Click the dot to mute
   the mic for every app at once, and again to unmute it. While it's muted you see a red crossed out mic.
-- Timers, which you start from the tray menu.
-- Focus rounds, also in the tray menu: 4 times 25 minutes with short breaks, or 2 times 50 with a longer one. They
+- Timers, which you start from the tray menu or the pill itself.
+- Focus rounds, started the same way: 4 times 25 minutes with short breaks, or 2 times 50 with a longer one. They
   move on by themselves and tell you when it's time for a break.
 
 It's a shelf for files too. Drag some onto the pill and it opens up and keeps them for you. Go to where you
 need them, open the pill, and drag them out again. The files themselves never move, the shelf only remembers
 where they are, and it forgets when you quit. There's room for five drops.
+
+Nothing going on? Click the pill anyway. You get the time, the date and your battery, with buttons to start focus
+rounds or a five minute timer, open the shelf, or mute the mic.
 
 If two things are going on at once, the second one gets its own little circle next to the pill.
 

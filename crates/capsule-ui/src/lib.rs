@@ -57,6 +57,14 @@ impl Shown {
     }
 }
 
+/// What the buttons on the home card start.
+const FOCUS: FocusPlan = FocusPlan {
+    work: Duration::from_secs(25 * 60),
+    rest: Duration::from_secs(5 * 60),
+    rounds: 4,
+};
+const TIMER: Duration = Duration::from_secs(5 * 60);
+
 /// What a click asks of the rest of the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -123,7 +131,7 @@ pub struct IslandView {
     media_alpha: Tween,
     card_alpha: Tween,
     alert_alpha: Tween,
-    note_alpha: Tween,
+    home_alpha: Tween,
     dot_alpha: Tween,
     timer_alpha: Tween,
     timer_card_alpha: Tween,
@@ -169,6 +177,7 @@ pub struct IslandView {
     /// Something on show reads differently than when it was last drawn, which
     /// takes a frame even if nothing moves.
     stale: bool,
+    today: Today,
     /// Whether the music plays and the timer runs, as last drawn.
     going: (bool, bool),
     done_since: Instant,
@@ -207,7 +216,7 @@ impl IslandView {
             media_alpha: clear,
             card_alpha: clear,
             alert_alpha: clear,
-            note_alpha: clear,
+            home_alpha: clear,
             dot_alpha: clear,
             timer_alpha: clear,
             timer_card_alpha: clear,
@@ -238,6 +247,7 @@ impl IslandView {
             update: None,
             tiles: Vec::new(),
             dropping: false,
+            today: Today::default(),
             stale: false,
             going: (false, false),
             done_since: now,
@@ -312,7 +322,7 @@ impl IslandView {
                 &mut self.media_alpha,
                 &mut self.card_alpha,
                 &mut self.alert_alpha,
-                &mut self.note_alpha,
+                &mut self.home_alpha,
                 &mut self.timer_alpha,
                 &mut self.timer_card_alpha,
                 &mut self.titles_alpha,
@@ -368,6 +378,17 @@ impl IslandView {
         self.step(now);
         self.model.set_meeting(meeting, now);
         self.refresh(now);
+    }
+
+    /// Whether the card with the clock is open, which needs [`Self::set_today`].
+    pub fn at_home(&self) -> bool {
+        self.model.presentation() == Presentation::HomeCard
+    }
+
+    /// What the clock on the home card reads. Call before drawing it.
+    pub fn set_today(&mut self, today: Today) {
+        self.stale |= self.today != today;
+        self.today = today;
     }
 
     /// True while a meeting that can be joined is on show.
@@ -723,7 +744,9 @@ impl IslandView {
             meeting_card_alpha: self.meeting_card_alpha.value(now),
             dot: self.dot,
             dot_alpha: self.dot_alpha.value(now),
-            note_alpha: self.note_alpha.value(now),
+            today: &self.today,
+            power: self.model.power,
+            home_alpha: self.home_alpha.value(now),
             card: self.card_size(self.card),
             music_card: self.card == Presentation::Expanded,
             countdown: self.countdown,
@@ -741,6 +764,7 @@ impl IslandView {
             dropping: self.dropping,
             dragging: self.model.dragging,
             muted: self.model.microphone == Some(true),
+            can_mute: self.model.microphone.is_some(),
             badge: self.badge.value(now),
             replaced: self.replaced.value(now),
             pulse: self.pulse(now),
@@ -786,7 +810,7 @@ impl IslandView {
             &self.media_alpha,
             &self.card_alpha,
             &self.alert_alpha,
-            &self.note_alpha,
+            &self.home_alpha,
             &self.dot_alpha,
             &self.timer_alpha,
             &self.timer_card_alpha,
@@ -1023,7 +1047,6 @@ impl IslandView {
             Presentation::Titles => self.stage.titles(self.titles_width),
             card if card.is_card() => self.card_size(card),
             Presentation::Alert(_) => self.alert_size(),
-            Presentation::NotPlaying => self.stage.note(),
             Presentation::Timer => self.stage.timer(self.countdown.seconds >= 3600),
             // "1.2 GB" is as wide as a count in hours.
             Presentation::Download => self.stage.timer(self.loading.fraction.is_none()),
@@ -1033,7 +1056,7 @@ impl IslandView {
         if self.badge.to > 0.0 && self.stage.notch.is_some() && !expanded {
             w += match presentation {
                 Presentation::Idle => 8.0,
-                Presentation::Alert(_) | Presentation::NotPlaying => 0.0,
+                Presentation::Alert(_) => 0.0,
                 _ => 20.0,
             };
         }
@@ -1042,7 +1065,7 @@ impl IslandView {
             (0.35, 1.0)
         } else if expanded {
             (0.42, 0.76)
-        } else if was_expanded || self.height.value > self.stage.note().1 + 10.0 {
+        } else if was_expanded || self.height.value > self.stage.tall() {
             (0.38, 0.90)
         } else if hovered || self.is_hover_change(w, h) {
             (0.30, 0.80)
@@ -1070,6 +1093,9 @@ impl IslandView {
                     | Control::Pause
                     | Control::Cancel
                     | Control::Join
+                    | Control::Focus
+                    | Control::Timer
+                    | Control::Shelf
                     | Control::Tile(_)
             )
         );
@@ -1193,8 +1219,8 @@ impl IslandView {
             60,
         );
         aim(
-            &mut self.note_alpha,
-            presentation == Presentation::NotPlaying,
+            &mut self.home_alpha,
+            presentation == Presentation::HomeCard,
             60,
         );
         let Privacy { microphone, camera } = self.model.privacy;
@@ -1207,10 +1233,12 @@ impl IslandView {
         aim(&mut self.dot_alpha, camera || microphone, 0);
         // A muted microphone stays in view. Otherwise it shows under the pointer,
         // to say what a click there does.
+        // The home card has a button for it.
         let muted = self.model.microphone == Some(true);
+        let at_home = presentation == Presentation::HomeCard;
         aim(
             &mut self.badge,
-            self.model.can_mute() && (muted || on_mic),
+            self.model.can_mute() && (muted || on_mic) && !at_home,
             0,
         );
     }
@@ -1223,6 +1251,7 @@ impl IslandView {
         match card {
             Presentation::TimerCard | Presentation::MeetingCard => self.stage.short_card(),
             Presentation::ShelfCard => self.stage.shelf_card(),
+            Presentation::HomeCard => self.stage.home_card(),
             _ => self.stage.expanded(),
         }
     }
@@ -1338,6 +1367,15 @@ impl IslandView {
             Control::Pause => self.model.toggle_timer(now),
             Control::Cancel => self.model.cancel_timer(),
             Control::Microphone => return self.toggle_microphone(),
+            Control::Focus => {
+                self.model.start_focus(FOCUS, now);
+                self.model.close();
+            }
+            Control::Timer => {
+                self.model.start_timer(TIMER, now);
+                self.model.close();
+            }
+            Control::Shelf => self.model.offer_shelf(now),
             Control::Tile(index) => {
                 return match self.model.shelf.get(index)?.files.as_slice() {
                     [one] => Some(Action::file(one.clone())),
@@ -1359,13 +1397,7 @@ impl IslandView {
     }
 
     fn open(&mut self, now: Instant) {
-        let idle = self.model.presentation() == Presentation::Idle;
         self.model.click_pill(now);
-        if idle && !self.reduced_motion {
-            // The squish before "Not Playing".
-            self.width.velocity = -160.0;
-            self.height.velocity = -60.0;
-        }
     }
 
     fn control_at(&self, x: f32, y: f32) -> Option<Control> {
@@ -1380,7 +1412,7 @@ impl IslandView {
                 return Some(Control::Bubble);
             }
             let pill = self.stage.shape((self.width.target, self.height.target));
-            // There is nothing else to click on an idle pill.
+            // With the microphone in use, muting it comes before the home card.
             let end = x >= pill.x + pill.width - scene::MIC_ZONE;
             let on_mic = end || presentation == Presentation::Idle;
             return Some(if on_mic && self.model.can_mute() {
@@ -1391,6 +1423,16 @@ impl IslandView {
         }
         let card = self.stage.card();
         let (x, y) = (x - card.0, y - card.1);
+        if presentation == Presentation::HomeCard {
+            let near = |place: &Rect| {
+                let (width, height) = (place.width + 8.0, place.height + 8.0);
+                Rect::new(place.x - 4.0, place.y - 4.0, width, height).contains(x, y)
+            };
+            // The microphone is one of them.
+            return scene::home_buttons(self.model.microphone.is_some())
+                .find(|(_, place)| near(place))
+                .map(|(control, _)| control);
+        }
         let mic = scene::mic_on_card(presentation == Presentation::Expanded);
         if self.model.can_mute() && (x - mic.0).hypot(y - mic.1) <= 14.0 {
             return Some(Control::Microphone);
@@ -1538,17 +1580,62 @@ mod tests {
         assert_eq!(view.next_frame(now), NextFrame::Idle);
     }
 
+    /// The middle of a button on the home card.
+    fn home_button(view: &IslandView, wanted: Control) -> (f32, f32) {
+        let card = view.stage.card();
+        let (_, place) = scene::home_buttons(true)
+            .find(|(control, _)| *control == wanted)
+            .expect("a button");
+        let (x, y) = (place.x + place.width / 2.0, place.y + place.height / 2.0);
+        (card.0 + x, card.1 + y)
+    }
+
     #[test]
-    fn clicking_the_idle_pill_says_nothing_is_playing() {
+    fn a_click_with_nothing_going_on_opens_the_home_card() {
         let now = Instant::now();
         let mut view = view(now);
+        assert!(!view.at_home());
         click(&mut view, 210.0, 20.0, now);
+        assert!(view.at_home());
+        let now = run(&mut view, now, 5000);
+        assert_eq!(view.height.value, 130.0);
+        // Until the clock moves on there is nothing to draw.
+        assert!(matches!(view.next_frame(now), NextFrame::At(_)));
         view.pointer(PointerEvent::Left, now);
-        let now = run(&mut view, now, 800);
-        assert_eq!(view.width.target, 150.0);
-        let now = run(&mut view, now, 2000);
+        let now = run(&mut view, now, 2500);
+        assert!(!view.at_home());
         assert_eq!(view.width.value, 58.0);
         assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn the_home_cards_buttons_start_things() {
+        let start = Instant::now();
+        let press = |wanted| {
+            let mut view = view(start);
+            view.set_microphone(Some(false), start);
+            click(&mut view, 210.0, 20.0, start);
+            let now = run(&mut view, start, 1000);
+            let (x, y) = home_button(&view, wanted);
+            let action = click(&mut view, x, y, now);
+            (view, action)
+        };
+        let (view, action) = press(Control::Focus);
+        assert!(view.has_focus() && !view.at_home());
+        assert_eq!((action, view.countdown.seconds), (None, 1500));
+        let (view, action) = press(Control::Timer);
+        assert!(view.has_timer() && !view.has_focus() && !view.at_home());
+        assert_eq!((action, view.countdown.seconds), (None, 300));
+        let (view, action) = press(Control::Shelf);
+        assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+        assert_eq!(action, None);
+        let (mut view, action) = press(Control::Microphone);
+        assert_eq!(action, Some(Action::Mute(true)));
+        assert!(view.at_home());
+        // Without a microphone to mute, its button is not there.
+        let (x, y) = home_button(&view, Control::Microphone);
+        view.set_microphone(None, start);
+        assert_ne!(view.control_at(x, y), Some(Control::Microphone));
     }
 
     #[test]
@@ -2391,6 +2478,25 @@ mod tests {
             step("more power", move |v, now| {
                 v.set_power(power(51, true), now)
             }),
+            step("the home card", open),
+            step("a new minute", |v, _| {
+                v.set_today(Today {
+                    time: "9:42".into(),
+                    half: "AM".into(),
+                    date: "Monday, December 7".into(),
+                });
+            }),
+            step("less power", move |v, now| {
+                v.set_power(power(19, false), now)
+            }),
+            step("a button to mute", |v, now| {
+                v.set_microphone(Some(false), now)
+            }),
+            step("muted from there", |v, now| {
+                v.set_microphone(Some(true), now)
+            }),
+            step("no button to mute", |v, now| v.set_microphone(None, now)),
+            step("no home card", away),
             step("a paused song", move |v, now| {
                 v.set_media(paused("One", 1000), now)
             }),
@@ -2675,7 +2781,7 @@ mod tests {
         view.set_microphone(None, now);
         assert_eq!(view.toggle_microphone(), None);
         assert_eq!(click(&mut view, 230.0, 20.0, now), None);
-        assert_eq!(view.model.presentation(), Presentation::NotPlaying);
+        assert_eq!(view.model.presentation(), Presentation::HomeCard);
     }
 
     #[test]

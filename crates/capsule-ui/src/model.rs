@@ -20,7 +20,6 @@ const LONGEST: Duration = Duration::from_secs(100 * 3600);
 pub const UNPLUGGED: Duration = Duration::from_millis(2200);
 /// A new output brings its own volume level, which nobody asked to see.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(800);
-pub const NOT_PLAYING: Duration = Duration::from_millis(1600);
 pub const LEAVE: Duration = Duration::from_millis(450);
 /// Players often drop their session for a moment between tracks.
 pub const TRACK_GAP: Duration = Duration::from_millis(700);
@@ -101,7 +100,8 @@ pub enum Presentation {
     Titles,
     Expanded,
     Alert(Alert),
-    NotPlaying,
+    /// The card of an island that has nothing else to show.
+    HomeCard,
     Timer,
     TimerCard,
     Meeting,
@@ -119,7 +119,7 @@ impl Presentation {
     pub fn is_card(self) -> bool {
         matches!(
             self,
-            Self::Expanded | Self::TimerCard | Self::MeetingCard | Self::ShelfCard
+            Self::Expanded | Self::TimerCard | Self::MeetingCard | Self::ShelfCard | Self::HomeCard
         )
     }
 
@@ -154,6 +154,7 @@ enum Card {
     Timer,
     Meeting,
     Shelf,
+    Home,
 }
 
 /// What a countdown is for. Rounds count from 1.
@@ -259,9 +260,8 @@ pub struct Model {
     alert: Option<(Alert, Instant)>,
     /// Since when the island has been someone else's, so that alerts wait.
     held: Option<Instant>,
-    not_playing_until: Option<Instant>,
     leave_at: Option<Instant>,
-    power: Option<PowerState>,
+    pub power: Option<PowerState>,
     low_fired: [bool; 2],
     full_fired: bool,
     /// The last level and output heard of; a gap in between changes nothing.
@@ -334,6 +334,8 @@ impl Model {
             Presentation::MeetingCard
         } else if self.card == Some(Card::Shelf) {
             Presentation::ShelfCard
+        } else if self.card == Some(Card::Home) {
+            Presentation::HomeCard
         } else if let Some((alert, _)) = self.alert {
             Presentation::Alert(alert)
         } else {
@@ -346,7 +348,6 @@ impl Model {
                 Some(Activity::Meeting) => Presentation::Meeting,
                 Some(Activity::Download) => Presentation::Download,
                 Some(Activity::Shelf) => Presentation::Shelf,
-                None if self.not_playing_until.is_some() => Presentation::NotPlaying,
                 None => Presentation::Idle,
             }
         }
@@ -405,15 +406,12 @@ impl Model {
         if self.titles_until.is_some_and(|t| now >= t) {
             self.titles_until = None;
         }
-        if self.not_playing_until.is_some_and(|t| now >= t) {
-            self.not_playing_until = None;
-        }
         if self.scrub.is_none() && self.leave_at.is_some_and(|t| now >= t) {
             self.close();
         }
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.card = None;
         self.leave_at = None;
     }
@@ -439,7 +437,7 @@ impl Model {
             self.timer.and_then(|t| self.timer_end(t)),
             self.gap_until,
             self.alert.filter(|_| self.held.is_none()).map(|(_, t)| t),
-            self.not_playing_until,
+            self.next_minute(now),
             self.leave_at.filter(|_| self.scrub.is_none()),
         ]
         .into_iter()
@@ -465,7 +463,6 @@ impl Model {
     fn count_down(&mut self, timer: Timer, focus: Option<FocusPlan>) {
         self.timer = Some(timer);
         self.focus = focus;
-        self.not_playing_until = None;
         self.dismiss(Alert::is_timer);
     }
 
@@ -591,6 +588,12 @@ impl Model {
             return None;
         };
         Some(now + Duration::from_millis(change - wall))
+    }
+
+    /// When the clock on the open card moves on.
+    fn next_minute(&self, now: Instant) -> Option<Instant> {
+        let left = MINUTE_MS - self.wall_ms(now) % MINUTE_MS;
+        (self.card == Some(Card::Home)).then(|| now + Duration::from_millis(left))
     }
 
     /// The meeting on show, or about to be.
@@ -829,7 +832,6 @@ impl Model {
                 self.media = Some(next);
                 self.live = true;
                 self.gap_until = None;
-                self.not_playing_until = None;
             }
             None if self.live && self.gap_until.is_none() => {
                 self.gap_until = Some(now + TRACK_GAP);
@@ -948,7 +950,7 @@ impl Model {
         let first = self.going_on().next();
         match first {
             Some(activity) => self.open(activity, now),
-            None if self.alert.is_none() => self.not_playing_until = Some(now + NOT_PLAYING),
+            None if self.alert.is_none() => self.card = Some(Card::Home),
             None => {}
         }
     }
@@ -1289,12 +1291,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn nothing_playing_shows_a_note_then_returns() {
+    fn nothing_going_on_opens_a_card_with_a_clock() {
         let now = Instant::now();
         let mut model = Model::default();
+        model.set_clock(now, 30 * MINUTE_MS + 59_000);
+        assert_eq!(model.next_deadline(now), None);
         model.click_pill(now);
-        assert_eq!(model.presentation(), Presentation::NotPlaying);
-        model.tick(now + NOT_PLAYING);
+        assert_eq!(model.presentation(), Presentation::HomeCard);
+        assert_eq!(model.next_deadline(now), Some(now + ms(1000)));
+        model.pointer_inside(false, now);
+        model.tick(now + LEAVE);
         assert_eq!(model.presentation(), Presentation::Idle);
+        assert_eq!(model.next_deadline(now), None);
     }
 }

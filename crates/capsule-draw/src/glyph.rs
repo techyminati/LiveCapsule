@@ -40,6 +40,8 @@ pub enum Glyph {
     /// 14 x 14, an arrow for a location, struck through as far as `crossed`
     /// (0 to 1)
     Location { crossed: f32 },
+    /// 14 x 14, a crescent
+    Moon,
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -109,6 +111,32 @@ pub fn draw(
             pb.line_to(4.0, 0.8);
             stroke(canvas, pb, 2.0, color, ts);
             return;
+        }
+        Glyph::Moon => {
+            // Between two circles that cross at the tips.
+            let arc =
+                |pb: &mut PathBuilder, center: (f32, f32), radius: f32, from: f32, to: f32| {
+                    for step in 0..=40 {
+                        let (sin, cos) = (from + (to - from) * step as f32 / 40.0).sin_cos();
+                        let at = (center.0 + radius * cos, center.1 + radius * sin);
+                        if pb.is_empty() {
+                            pb.move_to(at.0, at.1);
+                        } else {
+                            pb.line_to(at.0, at.1);
+                        }
+                    }
+                };
+            // The bite, seen from its own center, spans as far as the tips do.
+            let (radius, bite, apart) = (7.0f32, 6.0f32, 4.6f32);
+            let along = (radius * radius - bite * bite + apart * apart) / (2.0 * apart);
+            let tip = (along / radius).acos();
+            let inner = (radius * tip.sin()).atan2(along - apart);
+            let turn = -std::f32::consts::FRAC_PI_4;
+            let center = (apart * turn.cos(), apart * turn.sin());
+            let around = std::f32::consts::TAU;
+            arc(&mut pb, (0.0, 0.0), radius, turn + tip, turn + around - tip);
+            arc(&mut pb, center, bite, turn + around - inner, turn + inner);
+            pb.close();
         }
         Glyph::Check => {
             let mut disc = PathBuilder::new();

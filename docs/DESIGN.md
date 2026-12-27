@@ -214,8 +214,19 @@ With reduced motion nothing swings, spins, or shakes: the states cross-fade.
   the version. A click installs it,
   which then shows like a download. The new version starts with "Updated" in `#30d158` for 2.6 s. "Update
   Failed" offers "Get It", which opens the release's page. Beside a housing there is only room for the number.
-- **Nothing playing**: clicking the idle pill gives a small squish and widens to 150 x 30 with
-  "Not Playing" for 1.6 s.
+
+## Home card
+
+A click on the idle pill opens it, 309 x 130, radius 33, and it closes when the pointer leaves.
+
+- **Time**: 34 px / 600 white, tabular, on the 12 or 24-hour clock that the system is set to, with "AM" or "PM" at
+  14.5 px / 600 beside it. The date is below, 13 px / 500, both in `#989898`.
+- **Battery**: the percentage and a battery at the top right, `#dcdcdc`, `#30d158` while charging and `#ff453a` at 20% and
+  below. A computer without a battery shows nothing there.
+- **Buttons**: a row 15 from the edge, 36 high and 8 apart, so that its round ends follow the card's corners. Focus starts
+  4 x 25 minutes and "5 min" a timer, both in their own color on a dark tint of it, and the card shrinks into the
+  running pill. The tray opens the shelf, which waits 20 s for the pointer. The microphone mutes, and is red and crossed
+  out while muted. Where it cannot be muted the button is left out, and the first two share the room.
 
 ## Motion
 
