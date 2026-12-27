@@ -19,7 +19,7 @@ version you downloaded. `VERSION` is the version in `Cargo.toml`.
 | Windows arm64 | `livecapsule-VERSION-windows-arm64.zip` | `livecapsule.exe`, `capsule_signin.dll`, README, licenses |
 | macOS | `livecapsule-VERSION-macos-universal.dmg` | `LiveCapsule.app`, Intel and Apple silicon |
 | macOS | `livecapsule-VERSION-macos-universal.zip` | The same app, for its own updates |
-| Arch Linux | `livecapsule-VERSION-1-ARCH.pkg.tar.zst` | Built from the checkout, see below |
+| Arch Linux x64 | `livecapsule-VERSION-1-x86_64.pkg.tar.zst` | Package for `pacman` |
 
 Verify a download against `SHA256SUMS` from the same release:
 
@@ -94,7 +94,13 @@ sudo cp org.cipheros.livecapsule.policy /usr/share/polkit-1/actions/
 
 ## Arch Linux
 
-The Arch package is built from a checkout of the repository. It is not a binary download.
+Download the `x86_64` package and install it:
+
+```sh
+sudo pacman -U livecapsule-VERSION-1-x86_64.pkg.tar.zst
+```
+
+On `aarch64`, or to build it yourself, use a checkout of the repository:
 
 ```sh
 git clone <repository URL> livecapsule
@@ -107,115 +113,16 @@ makepkg -si
 directory. Remove those directories when you are done.
 The package supports `x86_64` and `aarch64`. CI builds the `x86_64` package.
 
-## Face unlock
+## After installing
 
-Choose Face Unlock, Use Face Unlock in the tray menu and follow the steps. The first line of that menu says what is
-missing when it does not work.
+- [Using LiveCapsule](GUIDE.md): what the pill does, its options, and calendar links
+- [Face unlock](FACE_UNLOCK.md): setting it up, and what each system asks for
+- [Updates](UPDATES.md)
 
-### macOS
-
-- **Camera**: asked for when you add a face. Change it in System Settings, Privacy & Security, Camera.
-- **Accessibility**: needed to type your password on the lock screen. Switch LiveCapsule on in System Settings, Privacy
-  & Security, Accessibility.
-- **Input Monitoring**: only for scanning when you press the space bar.
-- **Location Services**: only for trusted places, as macOS gives out the name of the Wi-Fi network only with it.
-
-The app is ad-hoc signed, so to macOS each version is a new app. After an update you may have to switch Accessibility off
-and on again, and allow the keychain once more.
-
-### Windows
-
-Windows asks for an administrator once. LiveCapsule then copies `capsule_signin.dll` to `C:\Program Files\LiveCapsule`
-and registers it as a credential provider. It shows itself only at the moment your face was recognized. Your password,
-PIN, and Windows Hello stay as they are.
-
-Before you delete the app, choose Reset Face Unlock, which removes all of it. If you deleted it already, or the lock
-screen ever misbehaves, sign in with your password or PIN and run this in a terminal as administrator. It also works in
-Safe Mode:
-
-```bat
-reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{E236B83F-584D-4D1A-A9BF-24884A876579}" /f
-reg delete "HKLM\SOFTWARE\Classes\CLSID\{E236B83F-584D-4D1A-A9BF-24884A876579}" /f
-reg delete "HKLM\SOFTWARE\LiveCapsule" /f
-```
-
-Then restart and delete `C:\Program Files\LiveCapsule`.
-
-### Linux
-
-It works where the lock screen listens to logind: GNOME, KDE Plasma, Cinnamon, Xfce, and MATE. It does not work with
-swaylock, hyprlock, i3lock, xscreensaver, or light-locker, and the menu says so. No password is saved. Your account has
-to be allowed to use the camera, which is the case on most desktops; if not, add it to the `video` group.
-
-### Where things are
-
-| System | Faces | Key and password |
-| --- | --- | --- |
-| macOS | `~/Library/Application Support/LiveCapsule/face` | Your login keychain |
-| Windows | `%APPDATA%\LiveCapsule\face` | `%LOCALAPPDATA%\LiveCapsule\face`, sealed for your account |
-| Linux | `~/.config/livecapsule/face` | Your keyring, or without one a file in `~/.local/state/livecapsule` that only you can read |
-
-The faces are encrypted, and useless without the key. Reset Face Unlock deletes all of it.
-
-## Calendar links on Windows and Linux
-
-Choose Set Calendar Link in the tray menu, under Options. `calendar.txt` opens in your text editor. Put one private `https` or `webcal` link on each line and
-save. The app notices the change within a minute, and reads the calendars again every ten minutes.
-
-| System | File |
-| --- | --- |
-| Windows | `%APPDATA%\LiveCapsule\calendar.txt` |
-| Linux | `~/.config/livecapsule/calendar.txt` |
-
-Anyone who has such a link can read your calendar, so keep the file to yourself. On Linux only your own
-account can read it.
-
-## Updating from the app
-
-Update Now in the tray menu installs the newest release, from version 1.3.0 on. With Options, Update
-Automatically on, that happens without a click, once nothing is going on that a restart would lose. It is off by
-default. It does not work for the Debian and Arch packages, which ask for a password, or for a copy that cannot
-be changed where it is. Those remind you once a day. So does every copy with the face unlock on, because you have to
-confirm that it's you after each start.
-
-| Installed as | What happens |
-| --- | --- |
-| Windows zip, Linux tarball | The executable is replaced where it is, on Windows with `capsule_signin.dll` |
-| macOS app | `LiveCapsule.app` is replaced where it is |
-| Debian or Ubuntu package | `pkexec apt-get install` with the new package, after you enter your password |
-| Arch package, x86_64 | `pkexec pacman -U` with the new package, after you enter your password |
-| Anything it may not change | The release's page opens |
-
-macOS can ask again for your calendars after an update. If a notification says that LiveCapsule was prevented from
-modifying apps, allow it in System Settings, Privacy & Security, App Management, and try again.
+Before you delete LiveCapsule from a Windows laptop, choose Reset Face Unlock if you used it. That takes its part out of
+the lock screen again.
 
 ## Licenses
 
 The CipherOS License 2.0, for LiveCapsule, is in `LICENSE`. The Inter font is under the SIL Open Font License
 1.1, in `Inter-OFL.txt`. Both files are included in every package.
-
-## Building the packages yourself
-
-Build the binary first:
-
-```sh
-cargo build --release --locked -p livecapsule
-```
-
-On macOS, build the media library as well:
-
-```sh
-cargo build --release --locked -p capsule-mediaremote
-```
-
-Then run the package script for your system. The last two values are the version and the output folder:
-
-```sh
-scripts/bundle-macos.sh target/release/livecapsule \
-    target/release/libcapsule_mediaremote.dylib 1.3.0 dist
-scripts/bundle-dmg.sh dist/LiveCapsule.app 1.3.0 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 1.3.0 dist
-```
-
-The first two must run on macOS. They use `PlistBuddy`, `plutil`, `codesign` and `hdiutil`. `bundle-deb.sh`
-needs `dpkg-deb`.
