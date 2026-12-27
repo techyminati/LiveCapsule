@@ -12,11 +12,11 @@ mod face;
 use capsule_core::*;
 use capsule_platform::{alarm, calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
-    autostart, clock, instance, motion, open,
+    autostart, clock, instance, motion, open, prompt,
     reminder::{self, Busy, Record},
     restart::{restart, UPDATED},
     settings,
-    tray::{Focus, Tray, TrayAction, TrayState},
+    tray::{Focus, Tray, TrayAction, TrayState, Updates},
 };
 use capsule_ui::{Action, IslandView};
 use face::FaceUnlock;
@@ -43,7 +43,13 @@ struct App {
     events: Sender<PlatformEvent>,
     commands: Sender<MediaCommand>,
     calendar: Switch,
-    updates: Switch,
+    updates: updates::Updates,
+    /// Whether the last look for a newer version worked, once there was one.
+    looked: Option<bool>,
+    /// Someone waits to hear about it.
+    looking: bool,
+    /// For an answer that comes later.
+    on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
     downloads: Switch,
     /// On while the microphone is muted.
     microphone: Switch,
@@ -108,19 +114,19 @@ impl App {
 
         let settings = settings::load();
         calendar.set(settings.show_meetings);
-        updates.set(settings.check_for_updates);
+        updates.watch(settings.check_for_updates);
         downloads.set(settings.show_downloads);
         let tray_state = TrayState {
             settings,
             open_at_login: autostart::is_enabled(),
             ..TrayState::default()
         };
-        let on_action = Arc::new(move |action| {
+        let on_action: Arc<dyn Fn(TrayAction) + Send + Sync> = Arc::new(move |action| {
             if sender.send(Message::Tray(action)).is_ok() {
                 waker();
             }
         });
-        let tray = Tray::new(tray_state.clone(), on_action)
+        let tray = Tray::new(tray_state.clone(), on_action.clone())
             .map_err(|error| log::warn!("no tray icon: {error}"))
             .ok();
 
@@ -138,6 +144,9 @@ impl App {
             commands,
             calendar,
             updates,
+            looked: None,
+            looking: false,
+            on_action,
             downloads,
             microphone,
             settings,
@@ -192,6 +201,42 @@ impl App {
         if let Err(error) = opened {
             log::warn!("could not open a page or file: {error}");
         }
+    }
+
+    /// Answers whoever asked for a newer version, in a dialog: the island may
+    /// be hidden, and the menu has closed.
+    fn say_what_was_found(&self, worked: bool) {
+        const CURRENT: &str = env!("CARGO_PKG_VERSION");
+        if self.updating.is_some() {
+            return;
+        }
+        if !worked {
+            return prompt::tell(
+                "Couldn't Check for Updates",
+                "GitHub could not be reached. Check your internet connection and try again.",
+            );
+        }
+        let Some(release) = &self.release else {
+            return prompt::tell(
+                "You're Up to Date",
+                &format!("LiveCapsule {CURRENT} is the newest version."),
+            );
+        };
+        let question = prompt::Question {
+            title: format!("LiveCapsule {} Is Available", release.version),
+            detail: format!(
+                "You have version {CURRENT}. The new one is downloaded and installed for you, \
+                 and then LiveCapsule starts again."
+            ),
+            button: "Update Now".into(),
+            destructive: false,
+        };
+        let on_action = self.on_action.clone();
+        prompt::confirm(question, move |agreed| {
+            if agreed {
+                on_action(TrayAction::Update);
+            }
+        });
     }
 
     /// Installs the newer version, as someone asked.
@@ -357,7 +402,26 @@ impl App {
             PlatformEvent::Meeting(meeting) => self.view.set_meeting(meeting, now),
             PlatformEvent::Update(release) => {
                 self.release.clone_from(&release);
+                if release.is_none() {
+                    // Also when nobody looks any more, which says nothing about
+                    // what there is.
+                    self.looked = None;
+                }
+                // Whoever asked is told in a moment, and does not need the
+                // reminder as well.
+                if let Some(release) = release.as_ref().filter(|_| self.looking) {
+                    let time = chrono::Local::now();
+                    self.record
+                        .shown(&release.version, &time, reminder::random());
+                }
                 self.view.set_release(release, now);
+            }
+            PlatformEvent::LookedForUpdate { asked, worked } => {
+                self.looked = Some(worked);
+                if asked {
+                    self.looking = false;
+                    self.say_what_was_found(worked);
+                }
             }
             PlatformEvent::Updating(step) => return self.updating(step, now),
             PlatformEvent::Face(scan) => {
@@ -434,9 +498,14 @@ impl App {
                     ask_for_calendar_link();
                 }
             }
+            TrayAction::CheckForUpdates if !self.looking => {
+                self.looking = true;
+                self.updates.look();
+            }
+            TrayAction::CheckForUpdates => {}
             TrayAction::ToggleUpdates => {
                 self.change(now, |s| s.check_for_updates = !s.check_for_updates);
-                self.updates.set(self.settings.check_for_updates);
+                self.updates.watch(self.settings.check_for_updates);
             }
             TrayAction::ToggleAutoUpdate => {
                 self.change(now, |s| s.update_automatically = !s.update_automatically);
@@ -463,6 +532,14 @@ impl App {
         self.tray_state.has_files = self.view.has_files();
         self.tray_state.can_join = self.view.can_join();
         self.tray_state.has_update = self.release.is_some() && self.updating.is_none();
+        self.tray_state.updates = match (&self.release, self.looked) {
+            _ if self.updating.is_some() => Updates::Installing,
+            _ if self.looking => Updates::Looking,
+            (Some(release), _) => Updates::Found(release.version.clone()),
+            (None, Some(true)) => Updates::Newest,
+            (None, Some(false)) => Updates::Unreachable,
+            (None, None) => Updates::Unknown,
+        };
         self.tray_state.face = self.face.state(&self.settings.face);
         if let Some(tray) = &mut self.tray {
             tray.update(self.tray_state.clone());

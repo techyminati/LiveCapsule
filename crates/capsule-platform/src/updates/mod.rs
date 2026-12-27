@@ -2,7 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Looks for a newer release on GitHub, every four hours. It reads where the "latest
+//! Looks for a newer release on GitHub, every four hours and when someone asks. It reads where the "latest
 //! release" page leads, which is the page of the newest tag, and sends nothing
 //! about this computer. Installs that release when someone asks for it.
 
@@ -10,10 +10,10 @@ mod install;
 
 pub use install::{clean_up, install, installs_itself};
 
-use crate::{curl, Switch};
+use crate::curl;
 use capsule_core::{PlatformEvent, Release};
 use std::process::Stdio;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
@@ -21,19 +21,56 @@ const INTERVAL: Duration = Duration::from_secs(4 * 3600);
 /// After a failure, such as when there is no network yet.
 const RETRY: Duration = Duration::from_secs(1800);
 
-/// Contacts nobody until it is switched on. `current` is this app's version.
-pub fn spawn(events: Sender<PlatformEvent>, current: &'static str) -> Switch {
-    let (switch, switched) = Switch::new();
-    std::thread::spawn(move || run(&events, &switched, current));
-    switch
+enum Order {
+    Watch(bool),
+    Look,
 }
 
-fn run(events: &Sender<PlatformEvent>, switched: &Receiver<bool>, current: &str) {
-    let mut on = false;
+/// The app's end.
+pub struct Updates(Sender<Order>);
+
+impl Updates {
+    /// Whether to look every few hours. Starts switched off.
+    pub fn watch(&self, on: bool) {
+        self.order(Order::Watch(on));
+    }
+
+    /// Looks now, also while it is switched off.
+    pub fn look(&self) {
+        self.order(Order::Look);
+    }
+
+    fn order(&self, order: Order) {
+        // Fails only when the thread is gone, which ends with the app.
+        let _ = self.0.send(order);
+    }
+}
+
+/// Contacts nobody until it is told to. `current` is this app's version.
+pub fn spawn(events: Sender<PlatformEvent>, current: &'static str) -> Updates {
+    let (orders, inbox) = channel();
+    std::thread::spawn(move || run(&events, &inbox, current, latest));
+    Updates(orders)
+}
+
+fn run(
+    events: &Sender<PlatformEvent>,
+    orders: &Receiver<Order>,
+    current: &str,
+    latest: impl Fn() -> Result<String, String>,
+) {
+    let (mut on, mut asked) = (false, false);
     let mut told = None;
     loop {
-        let wait = if on {
-            match latest() {
+        let mut wait = Duration::MAX;
+        if on || asked {
+            let page = latest().and_then(|page| {
+                // Such as the sign-in page of a network in a hotel.
+                let known = page.starts_with(RELEASES);
+                known.then_some(page).ok_or("not a release".into())
+            });
+            let worked = page.is_ok();
+            match page {
                 Ok(page) => {
                     let found = newer(&page, current);
                     if found != told {
@@ -42,24 +79,29 @@ fn run(events: &Sender<PlatformEvent>, switched: &Receiver<bool>, current: &str)
                             return;
                         }
                     }
-                    INTERVAL
                 }
-                Err(error) => {
-                    log::info!("could not look for a new version: {error}");
-                    RETRY
+                Err(error) => log::info!("could not look for a new version: {error}"),
+            }
+            let looked = PlatformEvent::LookedForUpdate { asked, worked };
+            if events.send(looked).is_err() {
+                return;
+            }
+            if on {
+                wait = if worked { INTERVAL } else { RETRY };
+            }
+        }
+        asked = false;
+        match orders.recv_timeout(wait) {
+            Ok(Order::Look) => asked = true,
+            Ok(Order::Watch(watch)) => {
+                on = watch;
+                let forget = !on && told.take().is_some();
+                if forget && events.send(PlatformEvent::Update(None)).is_err() {
+                    return;
                 }
             }
-        } else {
-            // Nothing to do until someone switches it on.
-            Duration::MAX
-        };
-        on = match switched.recv_timeout(wait) {
-            Ok(on) => on,
-            Err(RecvTimeoutError::Timeout) => on,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
-        };
-        if !on && told.take().is_some() && events.send(PlatformEvent::Update(None)).is_err() {
-            return;
         }
     }
 }
@@ -114,6 +156,48 @@ mod tests {
 
     fn page(tag: &str) -> String {
         format!("{RELEASES}/tag/{tag}")
+    }
+
+    #[test]
+    fn looks_when_asked_and_always_answers() {
+        let (events, seen) = channel();
+        let (orders, inbox) = channel();
+        let (pages, answers) = channel::<Result<String, String>>();
+        let thread = std::thread::spawn(move || {
+            run(&events, &inbox, "1.5.0", || {
+                answers.recv().unwrap_or(Err("closed".into()))
+            });
+        });
+        let updates = Updates(orders);
+        let next = || seen.recv_timeout(Duration::from_secs(5)).expect("an event");
+        let looked = |asked, worked| PlatformEvent::LookedForUpdate { asked, worked };
+        let ask = |page: Result<String, String>| {
+            pages.send(page).expect("send");
+            updates.look();
+        };
+        // It is switched off, and still answers whoever asks.
+        ask(Ok(page("v1.5.0")));
+        assert_eq!(next(), looked(true, true));
+        ask(Err("no network".into()));
+        assert_eq!(next(), looked(true, false));
+        ask(Ok("https://hotel.example/login".into()));
+        assert_eq!(next(), looked(true, false));
+        ask(Ok(page("v1.6.0")));
+        let PlatformEvent::Update(Some(found)) = next() else {
+            panic!("the newer version");
+        };
+        assert_eq!(found.version, "1.6.0");
+        assert_eq!(next(), looked(true, true));
+        // The same version again is no news, but an answer.
+        ask(Ok(page("v1.6.0")));
+        assert_eq!(next(), looked(true, true));
+        updates.watch(false);
+        assert_eq!(next(), PlatformEvent::Update(None));
+        pages.send(Ok(page("v1.5.0"))).expect("send");
+        updates.watch(true);
+        assert_eq!(next(), looked(false, true));
+        drop(updates);
+        thread.join().expect("ends with the app");
     }
 
     #[test]

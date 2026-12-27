@@ -37,6 +37,7 @@ pub enum TrayAction {
     ToggleMeetings,
     /// Not on macOS, which has its own calendar to ask.
     SetCalendarLink,
+    CheckForUpdates,
     ToggleUpdates,
     ToggleAutoUpdate,
     /// To the newer version.
@@ -124,7 +125,24 @@ pub struct TrayState {
     pub can_join: bool,
     /// A newer version is there, and not on its way yet.
     pub has_update: bool,
+    pub updates: Updates,
     pub face: FaceState,
+}
+
+/// What is known about newer versions.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Updates {
+    /// Nobody has looked since the app started.
+    #[default]
+    Unknown,
+    Looking,
+    /// This is the newest version.
+    Newest,
+    /// GitHub could not be reached.
+    Unreachable,
+    Found(String),
+    /// It is on its way.
+    Installing,
 }
 
 /// What the face unlock can do right now, from the system and the vault.
@@ -223,7 +241,7 @@ fn entries(state: &TrayState) -> Vec<Entry> {
         submenu("Face Unlock", face_entries(state)),
         Entry::Separator,
         Entry::Text(VERSION.into()),
-        entry(TrayAction::Update, "Update Now"),
+        submenu("Updates", updates(state)),
         entry(TrayAction::Quit, "Quit LiveCapsule"),
     ]
 }
@@ -289,9 +307,27 @@ fn options() -> Vec<Entry> {
     }
     entries.extend([
         Entry::Separator,
-        entry(TrayAction::ToggleUpdates, "Check for Updates"),
-        entry(TrayAction::ToggleAutoUpdate, "Update Automatically"),
         entry(TrayAction::ToggleOpenAtLogin, "Open at Login"),
+    ]);
+    entries
+}
+
+fn updates(state: &TrayState) -> Vec<Entry> {
+    let note = match &state.updates {
+        Updates::Unknown => None,
+        Updates::Looking => Some("Checking\u{2026}".into()),
+        Updates::Newest => Some("Up to Date".into()),
+        Updates::Unreachable => Some("Couldn't Reach GitHub".into()),
+        Updates::Found(version) => Some(format!("Version {version} Is Available")),
+        Updates::Installing => Some("Installing\u{2026}".into()),
+    };
+    let mut entries: Vec<Entry> = note.map(Entry::Text).into_iter().collect();
+    entries.extend([
+        entry(TrayAction::CheckForUpdates, "Check for Updates Now"),
+        entry(TrayAction::Update, "Update Now"),
+        Entry::Separator,
+        entry(TrayAction::ToggleUpdates, "Check Automatically"),
+        entry(TrayAction::ToggleAutoUpdate, "Update Automatically"),
     ]);
     entries
 }
@@ -580,6 +616,7 @@ fn fixed_actions() -> Vec<TrayAction> {
         TrayAction::ToggleDownloads,
         TrayAction::ToggleMeetings,
         TrayAction::SetCalendarLink,
+        TrayAction::CheckForUpdates,
         TrayAction::ToggleUpdates,
         TrayAction::ToggleAutoUpdate,
         TrayAction::Update,
@@ -667,6 +704,7 @@ fn id(action: &TrayAction) -> String {
         TrayAction::ToggleDownloads => "downloads".into(),
         TrayAction::ToggleMeetings => "meetings".into(),
         TrayAction::SetCalendarLink => "calendar_link".into(),
+        TrayAction::CheckForUpdates => "check_for_updates".into(),
         TrayAction::ToggleUpdates => "updates".into(),
         TrayAction::ToggleAutoUpdate => "auto_update".into(),
         TrayAction::Update => "update".into(),
@@ -807,6 +845,9 @@ fn enabled(action: &TrayAction, state: &TrayState) -> bool {
         TrayAction::JoinMeeting => state.can_join,
         TrayAction::SetCalendarLink => state.settings.show_meetings,
         TrayAction::Update => state.has_update,
+        TrayAction::CheckForUpdates => {
+            !matches!(state.updates, Updates::Looking | Updates::Installing)
+        }
         TrayAction::Face(face) => face_enabled(face, state),
         TrayAction::ToggleAutoUpdate => state.settings.check_for_updates,
         TrayAction::OpenShelf
@@ -942,6 +983,7 @@ fn checked(action: &TrayAction, state: &TrayState) -> Option<bool> {
         | TrayAction::JoinMeeting
         | TrayAction::SetCalendarLink
         | TrayAction::Update
+        | TrayAction::CheckForUpdates
         | TrayAction::Quit => None,
     }
 }
@@ -1386,7 +1428,7 @@ mod tests {
                 "Face Unlock",
                 "---",
                 VERSION,
-                "Update Now",
+                "Updates",
                 "Quit LiveCapsule",
             ]
         );
@@ -1502,11 +1544,44 @@ mod tests {
         assert_eq!(checked(&auto, &state), Some(true));
         assert!(!enabled(&auto, &state));
         let at = |wanted| {
-            options()
+            updates(&TrayState::default())
                 .iter()
                 .position(|e| matches!(e, Entry::Item(a, _) if *a == wanted))
         };
         assert_eq!(at(auto), at(TrayAction::ToggleUpdates).map(|i| i + 1));
+    }
+
+    #[test]
+    fn the_updates_menu_says_where_things_stand() {
+        let mut state = TrayState::default();
+        let plain = [
+            "Check for Updates Now",
+            "Update Now",
+            "---",
+            "Check Automatically",
+            "Update Automatically",
+        ];
+        assert_eq!(labels(&updates(&state)), plain);
+        for (known, note, can_look) in [
+            (Updates::Looking, "Checking\u{2026}", false),
+            (Updates::Newest, "Up to Date", true),
+            (Updates::Unreachable, "Couldn't Reach GitHub", true),
+            (Updates::Installing, "Installing\u{2026}", false),
+            (
+                Updates::Found("1.6.0".into()),
+                "Version 1.6.0 Is Available",
+                true,
+            ),
+        ] {
+            state.updates = known;
+            let menu = updates(&state);
+            assert_eq!(labels(&menu)[0], note);
+            assert_eq!(labels(&menu)[1..], plain);
+            assert_eq!(enabled(&TrayAction::CheckForUpdates, &state), can_look);
+        }
+        // Whoever has switched the automatic one off can still ask.
+        state.settings.check_for_updates = false;
+        assert!(enabled(&TrayAction::CheckForUpdates, &state));
     }
 
     #[test]

@@ -273,6 +273,13 @@ pub enum PlatformEvent {
     Meeting(Option<Meeting>),
     /// `None` when this is the newest version, or nobody asked.
     Update(Option<Release>),
+    /// The app has looked for a newer version, and tells any news first.
+    LookedForUpdate {
+        /// Someone waits for the answer.
+        asked: bool,
+        /// False when GitHub could not be reached.
+        worked: bool,
+    },
     /// Only after someone asked for the update.
     Updating(Updating),
     /// What the face unlock is doing on the lock screen.

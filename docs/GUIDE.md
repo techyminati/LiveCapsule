@@ -53,13 +53,24 @@ They're all in the tray menu, under Options.
   first time. On Windows and Linux nothing happens until you choose Set Calendar Link and paste your
   calendar's private link into the text file that opens. Google Calendar calls it "Secret address in iCal
   format". Outlook gives you an ICS link when you publish a calendar.
-- **Check for Updates**: asks GitHub every few hours if there's a newer version, and tells you if there is. If you
-  don't update, the pill mentions it again once a day. On by default.
-- **Update Automatically**: installs a new version by itself when you're not busy. Off by default, and it needs
-  Check for Updates.
 
 If you have more than one screen, Show On lets you keep the pill on the main one or have it follow your
 pointer.
+
+## Updates
+
+The tray menu has an Updates section. The first line says where you stand, like Up to Date or Version 1.6.0 Is
+Available.
+
+- **Check for Updates Now**: looks right away and tells you what it found. If there's a new version, you can install it
+  from there.
+- **Update Now**: installs the new version and starts again.
+- **Check Automatically**: asks GitHub every few hours if there's a newer version, and tells you if there is. If you
+  don't update, the pill mentions it again once a day. On by default.
+- **Update Automatically**: installs a new version by itself when you're not busy. Off by default, and it needs
+  Check Automatically.
+
+There's more about how that works in [Updates](UPDATES.md).
 
 ## Calendar links on Windows and Linux
 

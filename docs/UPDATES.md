@@ -7,8 +7,11 @@
 # Updates
 
 From version 1.3.0 on, LiveCapsule updates itself. The pill tells you when there's a new version. Click it, or
-choose Update Now in the tray menu. It downloads the new version, checks it, swaps it in and starts again,
+choose Update Now in the tray menu, under Updates. It downloads the new version, checks it, swaps it in and starts again,
 which takes a few seconds. A timer that's running ends when that happens, and the shelf forgets its files.
+
+Want to know right now? Choose Check for Updates Now in the same menu. It always gives you an answer, even if you
+switched the automatic check off.
 
 If you miss the notice, it comes back once a day, at a random time between 10 in the morning and 8 in the
 evening. If your laptop was asleep or LiveCapsule wasn't running then, you see it a few minutes after it's
@@ -34,5 +37,21 @@ instead. When something goes wrong, the version you have stays as it is.
 | Arch package, x86_64 | `pkexec pacman -U` with the new package, after you enter your password |
 | Anything it may not change | The release's page opens |
 
-macOS can ask again for your calendars after an update. If a notification says that LiveCapsule was prevented from
+## Permissions on a Mac
+
+macOS remembers what you allowed for an app by who signed it. Up to version 1.4 every version looked like a
+new app to it, so an update could quietly take away Accessibility, the camera, the calendars and the keychain, and
+face unlock stopped working.
+
+From version 1.5 on, every version is signed with the same certificate, and what you allowed stays. The update
+to 1.5 itself is the last one that asks. LiveCapsule brings up the questions right after it starts:
+
+1. Confirm that it's you, and let it use the keychain. That's where your face unlock password is. It asks twice.
+2. Allow the camera, and the calendars if you use them.
+3. Switch LiveCapsule on under Accessibility. If you see an older LiveCapsule in that list, you can remove it.
+
+Your faces, your password and your settings stay. LiveCapsule only installs an update that is signed with the same
+certificate as the version you have.
+
+If a notification says that LiveCapsule was prevented from
 modifying apps, allow it in System Settings, Privacy & Security, App Management, and try again.
