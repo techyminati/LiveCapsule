@@ -177,6 +177,8 @@ pub(crate) struct Face {
     release_at: Option<Instant>,
 
     inside: bool,
+    /// Told something new since the last frame.
+    stale: bool,
     stepped: Instant,
     layer: Option<Pixmap>,
     picture: Option<Pixmap>,
@@ -217,6 +219,7 @@ impl Face {
             slide_out_at: None,
             release_at: None,
             inside: false,
+            stale: false,
             stepped: now,
             layer: None,
             picture: None,
@@ -252,6 +255,7 @@ impl Face {
             return;
         }
         self.asked = scan;
+        self.stale = true;
         // A success that is playing is not interrupted; what was asked for in
         // the meantime follows it.
         if self.shown == FaceScan::Unlocked
@@ -681,7 +685,8 @@ impl Face {
         let settling = self
             .pulse_left
             .is_some_and(|(d, t)| d > 0.0 && (now - t).as_secs_f32() < PULSE_SETTLE);
-        if springs.iter().any(|s| !s.settled())
+        if self.stale
+            || springs.iter().any(|s| !s.settled())
             || tweens.iter().any(|t| !t.done(now))
             || playing
             || breathing
@@ -749,6 +754,7 @@ impl Face {
 
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.advance(now);
+        self.stale = false;
         canvas.pixels.fill(0);
         if !self.active || self.unseen() {
             return;

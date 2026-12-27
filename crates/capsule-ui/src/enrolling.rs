@@ -141,6 +141,8 @@ pub(crate) struct Card {
     stepped: Instant,
     hover: bool,
     pressed: bool,
+    /// Told something new since the last frame.
+    stale: bool,
     layer: Option<Pixmap>,
     merged: Option<Pixmap>,
 }
@@ -170,6 +172,7 @@ impl Card {
             stepped: now,
             hover: false,
             pressed: false,
+            stale: false,
             layer: None,
             merged: None,
         }
@@ -218,6 +221,8 @@ impl Card {
             self.shown
                 .aim(1.0, now, 60, if reduced { 150 } else { 600 });
         }
+        // A new picture from the camera moves nothing by itself.
+        self.stale |= self.state.as_ref() != Some(&state);
         let layout = self.layout();
         self.width.retarget(WIDTH, OPEN.0, OPEN.1);
         self.height.retarget(layout.height, OPEN.0, OPEN.1);
@@ -426,7 +431,8 @@ impl Card {
                         .state
                         .as_ref()
                         .is_some_and(|s| s.hint == FaceHint::MoveCloser));
-        if springs.iter().any(|s| !s.settled())
+        if self.stale
+            || springs.iter().any(|s| !s.settled())
             || !self.shown.done(now)
             || !self.words.done(now)
             || moving
@@ -444,6 +450,7 @@ impl Card {
 
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, text: &mut TextEngine, now: Instant) {
         self.advance(now);
+        self.stale = false;
         canvas.pixels.fill(0);
         let (width, height, scale) = (canvas.width, canvas.height, canvas.scale);
         let Some(mut target) = PixmapMut::from_bytes(canvas.pixels, width, height) else {

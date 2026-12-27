@@ -379,7 +379,7 @@ impl IslandView {
     pub fn join_meeting(&mut self, now: Instant) -> Option<String> {
         self.step(now);
         let link = self.model.join_meeting();
-        self.sync(now);
+        self.refresh(now);
         link
     }
 
@@ -543,20 +543,20 @@ impl IslandView {
         self.pressed = None;
         self.pointer = None;
         let files = self.model.begin_drag(index);
-        self.sync(now);
+        self.refresh(now);
         files
     }
 
     pub fn open_shelf(&mut self, now: Instant) {
         self.step(now);
         self.model.offer_shelf(now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn clear_shelf(&mut self, now: Instant) {
         self.step(now);
         self.model.clear_shelf();
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn has_files(&self) -> bool {
@@ -567,14 +567,14 @@ impl IslandView {
     pub fn set_covered(&mut self, covered: bool, now: Instant) {
         self.step(now);
         self.covered = covered;
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Replaces any running timer.
     pub fn start_timer(&mut self, length: Duration, now: Instant) {
         self.step(now);
         self.model.start_timer(length, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Rounds of work with breaks between them. Replaces any running timer.
@@ -582,14 +582,14 @@ impl IslandView {
         self.step(now);
         self.model
             .start_focus(FocusPlan { work, rest, rounds }, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Goes on to the next break or round at once.
     pub fn skip_phase(&mut self, now: Instant) {
         self.step(now);
         self.model.skip_phase(now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// True while there are rounds of focus to skip through.
@@ -600,7 +600,7 @@ impl IslandView {
     pub fn cancel_timer(&mut self, now: Instant) {
         self.step(now);
         self.model.cancel_timer();
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// True while a timer runs or is paused.
@@ -616,7 +616,7 @@ impl IslandView {
         self.stage = Stage { notch };
         self.face.place(self.stage, self.reduced_motion);
         self.enrolling.place(self.stage, self.reduced_motion);
-        self.sync(now);
+        self.refresh(now);
         // Another display is not something to animate between.
         self.width.snap();
         self.height.snap();
@@ -626,7 +626,7 @@ impl IslandView {
         self.step(now);
         self.settings = settings;
         self.model.show_titles = settings.show_song_titles;
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn pointer(&mut self, event: PointerEvent, now: Instant) -> Option<Action> {
@@ -637,6 +637,7 @@ impl IslandView {
         if self.enrolling.owns() {
             return self.enrolling.pointer(event, now);
         }
+        let scrubbed = self.model.scrub;
         let mut command = None;
         match event {
             PointerEvent::Moved { x, y } => {
@@ -671,6 +672,8 @@ impl IslandView {
                 self.model.pointer_inside(inside, now);
             }
         }
+        // The bar follows the finger, and not a spring.
+        self.stale |= self.model.scrub != scrubbed;
         self.sync(now);
         command
     }
@@ -956,15 +959,17 @@ impl IslandView {
             }
         }
         if let Some(timer) = self.model.timer {
-            let seconds = timer.seconds(now);
-            self.stale |= seconds != self.countdown.seconds;
-            self.countdown = scene::Countdown {
-                seconds,
+            let reading = scene::Countdown {
+                seconds: timer.seconds(now),
                 fraction: timer.fraction(now),
                 paused: timer.paused(),
                 phase: timer.phase,
                 rounds: self.model.focus.map_or(0, |plan| plan.rounds),
             };
+            // The ring moves on with the seconds.
+            let read = |c: &scene::Countdown| (c.seconds, c.paused, c.phase, c.rounds);
+            self.stale |= read(&reading) != read(&self.countdown);
+            self.countdown = reading;
         }
         let going = (
             self.model.playing(),
@@ -987,6 +992,7 @@ impl IslandView {
             self.beside = Some(beside);
         }
         if presentation == Presentation::ShelfCard || !self.model.shelf.is_empty() {
+            self.stale |= self.dropping != self.model.dropping;
             self.dropping = self.model.dropping;
             if !self
                 .tiles
@@ -994,6 +1000,7 @@ impl IslandView {
                 .eq(self.model.shelf.iter().map(|s| &s.tile))
             {
                 self.tiles = self.model.shelf.iter().map(|s| s.tile.clone()).collect();
+                self.stale = true;
             }
         }
         // First, so that the alert is known when the pill is sized for it.
@@ -1095,6 +1102,7 @@ impl IslandView {
                 &mut self.level,
                 &mut self.split,
             ] {
+                self.stale |= spring.value != spring.target;
                 spring.snap();
             }
         }
@@ -2302,6 +2310,269 @@ mod tests {
         let now = run(&mut view, now, 3000);
         view.set_downloads(vec![download(46, Some(100))], now);
         assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    type Step<'a> = (&'a str, Box<dyn Fn(&mut IslandView, Instant) + 'a>);
+
+    /// Everything the island can be told, one after the other, in an order that
+    /// also changes what is already on show.
+    fn everything<'a>(card: (f32, f32)) -> Vec<Step<'a>> {
+        fn step<'a>(name: &'a str, change: impl Fn(&mut IslandView, Instant) + 'a) -> Step<'a> {
+            (name, Box::new(change))
+        }
+        let paused = |title: &str, position_ms| {
+            let mut track = track("a");
+            track.playing = false;
+            track.title = title.into();
+            track.position_ms = position_ms;
+            Some(track)
+        };
+        let output = |battery| {
+            Some(AudioOutput {
+                name: "AirPods Pro".into(),
+                kind: OutputKind::Headphones,
+                wireless: true,
+                battery,
+            })
+        };
+        let power = |percent, charging| {
+            Some(PowerState {
+                percent,
+                plugged_in: charging,
+                charging,
+            })
+        };
+        let volume = |percent, muted| Some(Volume { percent, muted });
+        let sees = |microphone, camera| Privacy { microphone, camera };
+        let learning = |shade, hint| {
+            Some(Enrolling {
+                center: false,
+                directions: [false; 8],
+                toward: None,
+                hint,
+                preview: Some(Arc::new(Preview {
+                    side: 8,
+                    rgb: vec![shade; 8 * 8 * 3],
+                })),
+            })
+        };
+        let bar = (card.0 + scene::PROGRESS_LEFT, card.1 + scene::PROGRESS_Y);
+        let open = |view: &mut IslandView, now| {
+            click(view, 210.0, 20.0, now);
+        };
+        let away = |view: &mut IslandView, now| {
+            view.pointer(PointerEvent::Left, now);
+        };
+        vec![
+            step("a dot", move |v, now| v.set_privacy(sees(true, false), now)),
+            step("another dot", move |v, now| {
+                v.set_privacy(sees(false, true), now)
+            }),
+            step("no dot", move |v, now| {
+                v.set_privacy(sees(false, false), now)
+            }),
+            step("volume", move |v, now| v.set_volume(volume(40, false), now)),
+            step("volume up", move |v, now| {
+                v.set_volume(volume(50, false), now)
+            }),
+            step("volume off", move |v, now| {
+                v.set_volume(volume(50, true), now)
+            }),
+            step("speakers", move |v, now| v.set_output(output(None), now)),
+            step("headphones", move |v, now| {
+                v.set_output(None, now);
+                v.set_output(output(None), now);
+            }),
+            step("their battery", move |v, now| {
+                v.set_output(output(Some(80)), now)
+            }),
+            step("power", move |v, now| v.set_power(power(50, false), now)),
+            step("charging", move |v, now| v.set_power(power(50, true), now)),
+            step("more power", move |v, now| {
+                v.set_power(power(51, true), now)
+            }),
+            step("a paused song", move |v, now| {
+                v.set_media(paused("One", 1000), now)
+            }),
+            step("its card", open),
+            step("a new title", move |v, now| {
+                v.set_media(paused("Two", 1000), now)
+            }),
+            step("a new place", move |v, now| {
+                v.set_media(paused("Two", 90_000), now)
+            }),
+            step("the bar", move |v, now| {
+                v.pointer(
+                    PointerEvent::Moved {
+                        x: bar.0 + 20.0,
+                        y: bar.1,
+                    },
+                    now,
+                );
+            }),
+            step("a press on it", move |v, now| {
+                v.pointer(
+                    PointerEvent::Down {
+                        x: bar.0 + 20.0,
+                        y: bar.1,
+                    },
+                    now,
+                );
+            }),
+            step("a drag along it", move |v, now| {
+                v.pointer(
+                    PointerEvent::Moved {
+                        x: bar.0 + 90.0,
+                        y: bar.1,
+                    },
+                    now,
+                );
+            }),
+            step("its end", move |v, now| {
+                v.pointer(
+                    PointerEvent::Up {
+                        x: bar.0 + 90.0,
+                        y: bar.1,
+                    },
+                    now,
+                );
+            }),
+            step("a mute", |v, now| v.set_microphone(Some(false), now)),
+            step("muted", |v, now| v.set_microphone(Some(true), now)),
+            step("unmuted", |v, now| v.set_microphone(Some(false), now)),
+            step("no mute", |v, now| v.set_microphone(None, now)),
+            step("no pointer", away),
+            step("no song", |v, now| v.set_media(None, now)),
+            step("a download", |v, now| {
+                v.set_downloads(vec![download(45, Some(100))], now)
+            }),
+            step("more of it", |v, now| {
+                v.set_downloads(vec![download(46, Some(100))], now)
+            }),
+            step("an unknown size", |v, now| {
+                v.set_downloads(vec![download(5_000_000, None)], now)
+            }),
+            step("more of that", |v, now| {
+                v.set_downloads(vec![download(5_900_000, None)], now)
+            }),
+            step("no download", |v, now| v.set_downloads(Vec::new(), now)),
+            step("an update", |v, now| v.set_updating(Some(0.2), now)),
+            step("more of an update", |v, now| v.set_updating(Some(0.3), now)),
+            step("no update", |v, now| v.set_updating(None, now)),
+            step("a meeting", |v, now| v.set_meeting(meeting(5, true), now)),
+            step("its new time", |v, now| {
+                v.set_meeting(meeting(7, true), now)
+            }),
+            step("its card", open),
+            step("a new name", |v, now| {
+                let mut renamed = meeting(7, true);
+                if let Some(meeting) = &mut renamed {
+                    meeting.title = "Lunch".into();
+                }
+                v.set_meeting(renamed, now);
+            }),
+            step("no link", |v, now| v.set_meeting(meeting(7, false), now)),
+            step("no pointer", away),
+            step("no meeting", |v, now| v.set_meeting(None, now)),
+            step("a timer", |v, now| {
+                v.start_timer(Duration::from_secs(600), now)
+            }),
+            step("a longer one", |v, now| {
+                v.start_timer(Duration::from_secs(900), now)
+            }),
+            step("its card", open),
+            step("its pause", move |v, now| {
+                let at = scene::PAUSE;
+                click(v, card.0 + at.0, card.1 + at.1, now);
+            }),
+            step("no pointer", away),
+            step("focus", |v, now| {
+                v.start_focus(Duration::from_secs(600), Duration::from_secs(600), 4, now)
+            }),
+            step("its break", |v, now| v.skip_phase(now)),
+            step("no timer", |v, now| v.cancel_timer(now)),
+            step("files", |v, now| {
+                let (x, y) = (210.0, 20.0);
+                v.files(FileDrag::Over { x, y }, now);
+                let files = vec!["/nowhere/a.txt".into()];
+                v.files(FileDrag::Dropped { x, y, files }, now);
+            }),
+            step("more files", |v, now| {
+                let (x, y) = (210.0, 20.0);
+                v.files(FileDrag::Over { x, y }, now);
+                let files = vec!["/nowhere/b.png".into()];
+                v.files(FileDrag::Dropped { x, y, files }, now);
+            }),
+            step("no files", |v, now| v.clear_shelf(now)),
+            step("a face to learn", move |v, now| {
+                v.set_enrolling(learning(10, FaceHint::NoFace), now);
+            }),
+            step("the next picture", move |v, now| {
+                v.set_enrolling(learning(200, FaceHint::NoFace), now);
+            }),
+            step("another hint", move |v, now| {
+                v.set_enrolling(learning(200, FaceHint::MoreLight), now);
+            }),
+            step("no face to learn", |v, now| v.set_enrolling(None, now)),
+            step("a small scan", |v, now| {
+                v.set_face(FaceScan::Scanning, FaceStyle::Minimal, now);
+            }),
+            step("that fails", |v, now| {
+                v.set_face(FaceScan::Failed, FaceStyle::Minimal, now);
+            }),
+            step("a large scan", |v, now| {
+                v.set_face(FaceScan::Scanning, FaceStyle::Full, now);
+            }),
+            step("that works", |v, now| {
+                v.set_face(FaceScan::Unlocked, FaceStyle::Full, now);
+            }),
+            step("a wrong place", |v, now| {
+                v.set_face(FaceScan::Away, FaceStyle::Minimal, now);
+            }),
+            step("no scan", |v, now| {
+                v.set_face(FaceScan::Hidden, FaceStyle::Minimal, now);
+            }),
+        ]
+    }
+
+    #[test]
+    fn whatever_changes_is_drawn() {
+        fn picture(view: &mut IslandView, now: Instant) -> Vec<u8> {
+            let mut pixels = vec![0; 420 * 240 * 4];
+            let mut canvas = Canvas {
+                width: 420,
+                height: 240,
+                scale: 1.0,
+                pixels: &mut pixels,
+            };
+            view.draw(&mut canvas, now);
+            pixels
+        }
+        let mut lost = Vec::new();
+        for (notch, reduced) in [(None, false), (Some(NOTCH), false), (None, true)] {
+            let start = Instant::now();
+            let mut view = IslandView::new(Settings::default(), reduced, start);
+            view.set_notch(notch, start);
+            view.set_clock(start, T0);
+            let mut now = run(&mut view, start, 100);
+            let card = view.stage.card();
+            for (name, change) in everything((card.0, card.1)) {
+                let before = picture(&mut view, now);
+                change(&mut view, now);
+                let asks = view.next_frame(now) == NextFrame::Now;
+                if !asks && picture(&mut view, now) != before {
+                    lost.push((name, notch.is_some(), reduced));
+                }
+                // As the window would, until nothing moves.
+                for _ in 0..120 {
+                    if view.next_frame(now) != NextFrame::Now {
+                        break;
+                    }
+                    now = run(&mut view, now, 16);
+                }
+            }
+        }
+        assert!(lost.is_empty(), "not drawn: {lost:#?}");
     }
 
     #[test]
