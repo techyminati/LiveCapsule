@@ -54,7 +54,11 @@ pub enum Alert {
     Output(OutputKind),
     /// Read from [`Model::meeting`], so that the minutes count down.
     Meeting,
+    /// There is a newer version, which a click installs.
     Update,
+    /// It is installed, and this is it.
+    Updated,
+    UpdateFailed,
     /// Read from [`Model::microphone`].
     Microphone,
     /// What is being downloaded, for someone who asked.
@@ -616,14 +620,22 @@ impl Model {
         if self.release.is_some() {
             self.raise(Alert::Update, now, UPDATE);
         } else {
-            self.dismiss(|a| a == Alert::Update);
+            self.dismiss(|a| matches!(a, Alert::Update | Alert::UpdateFailed));
         }
     }
 
-    /// Returns the page of the new version, and puts the notice away.
-    pub fn open_release(&mut self) -> Option<String> {
-        self.dismiss(|a| a == Alert::Update);
-        self.release.as_ref().map(|r| r.url.clone())
+    pub fn set_updated(&mut self, now: Instant) {
+        self.raise(Alert::Updated, now, ALERT);
+    }
+
+    pub fn update_failed(&mut self, now: Instant) {
+        self.raise(Alert::UpdateFailed, now, UPDATE);
+    }
+
+    /// Puts the notice away and returns the release it was about.
+    pub fn take_up_release(&mut self) -> Option<&Release> {
+        self.dismiss(|a| matches!(a, Alert::Update | Alert::UpdateFailed));
+        self.release.as_ref()
     }
 
     pub fn open_timer(&mut self) {

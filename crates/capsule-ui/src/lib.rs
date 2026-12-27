@@ -67,6 +67,8 @@ pub enum Action {
     Reveal(PathBuf),
     /// Mute the microphone, or stop muting it.
     Mute(bool),
+    /// Install the newer version.
+    Update,
 }
 
 impl Action {
@@ -142,6 +144,11 @@ pub struct IslandView {
     beside: Option<Activity>,
     loading: scene::Loading,
     arrived: scene::Arrived,
+    /// The version that an alert is about.
+    version: String,
+    /// What browsers download, and the app itself.
+    downloads: Vec<Download>,
+    update: Option<Download>,
     tiles: Vec<Tile>,
     dropping: bool,
     /// Whether the music plays and the timer runs, as last drawn.
@@ -203,6 +210,9 @@ impl IslandView {
             beside: None,
             loading: scene::Loading::default(),
             arrived: scene::Arrived::default(),
+            version: String::new(),
+            downloads: Vec::new(),
+            update: None,
             tiles: Vec::new(),
             dropping: false,
             going: (false, false),
@@ -285,7 +295,36 @@ impl IslandView {
 
     pub fn set_release(&mut self, release: Option<Release>, now: Instant) {
         self.step(now);
+        if let Some(release) = &release {
+            self.version.clone_from(&release.version);
+        }
         self.model.set_release(release, now);
+        self.sync(now);
+    }
+
+    /// How much of the new version is here, 0 to 1. `None` when none is coming.
+    pub fn set_updating(&mut self, share: Option<f32>, now: Instant) {
+        const WHOLE: f32 = 1000.0;
+        self.update = share.map(|share| Download {
+            id: "livecapsule".into(),
+            name: "LiveCapsule".into(),
+            received: (share * WHOLE) as u64,
+            total: Some(WHOLE as u64),
+        });
+        self.show_downloads(now);
+    }
+
+    /// Says that this version has just taken the place of an older one.
+    pub fn set_updated(&mut self, version: &str, now: Instant) {
+        self.step(now);
+        self.version = version.into();
+        self.model.set_updated(now);
+        self.sync(now);
+    }
+
+    pub fn update_failed(&mut self, now: Instant) {
+        self.set_updating(None, now);
+        self.model.update_failed(now);
         self.sync(now);
     }
 
@@ -304,7 +343,13 @@ impl IslandView {
 
     /// Everything that is being downloaded, the oldest first.
     pub fn set_downloads(&mut self, downloads: Vec<Download>, now: Instant) {
+        self.downloads = downloads;
+        self.show_downloads(now);
+    }
+
+    fn show_downloads(&mut self, now: Instant) {
         self.step(now);
+        let downloads: Vec<Download> = self.update.iter().chain(&self.downloads).cloned().collect();
         if !downloads.is_empty() {
             let fraction = Model::loaded(&downloads);
             self.loading = scene::Loading {
@@ -515,7 +560,7 @@ impl IslandView {
             level: self.level.value,
             output_name: self.model.output.as_ref().map_or("", |o| &o.name),
             output_battery: self.model.output.as_ref().and_then(|o| o.battery),
-            version: self.model.release.as_ref().map_or("", |r| &r.version),
+            version: &self.version,
             titles_alpha: self.titles_alpha.value(now),
             titles_size: self.stage.titles(self.titles_width),
             meeting: self.meeting.as_ref(),
@@ -999,7 +1044,14 @@ impl IslandView {
         if !shown {
             return (width, height);
         }
+        let housing = self.stage.notch.is_some();
+        let app = self
+            .alert
+            .and_then(|a| scene::about_app(a, &self.version, housing));
         let (name, ending) = match (self.alert, &self.model.output, &self.meeting) {
+            _ if app.is_some() => app
+                .as_ref()
+                .map_or(("", ""), |(name, ending)| (name.as_str(), *ending)),
             // Room for "Connected", or for a battery.
             (Some(Alert::Output(_)), Some(output), _) => (output.name.as_str(), "Connected"),
             (Some(Alert::Meeting), _, Some(meeting)) => (meeting.title.as_str(), "in 10 min"),
@@ -1069,7 +1121,11 @@ impl IslandView {
         match control? {
             Control::Pill => match self.model.presentation() {
                 Presentation::Alert(Alert::Update) => {
-                    return self.model.open_release().map(Action::Open);
+                    return self.model.take_up_release().map(|_| Action::Update);
+                }
+                Presentation::Alert(Alert::UpdateFailed) => {
+                    let page = self.model.take_up_release().map(|r| r.url.clone());
+                    return page.map(Action::Open);
                 }
                 Presentation::Alert(Alert::Downloaded) => {
                     return self.model.open_downloaded().map(Action::file);
@@ -1658,7 +1714,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_version_is_announced_once_and_opens_its_page() {
+    fn a_new_version_is_announced_once_and_installs_itself() {
         let now = Instant::now();
         let mut view = view(now);
         let release = Some(Release {
@@ -1668,8 +1724,24 @@ mod tests {
         view.set_release(release.clone(), now);
         let now = run(&mut view, now, 1000);
         assert_eq!(view.width.value, 190.0);
-        let open = Some(Action::Open("https://example.com/9".into()));
-        assert_eq!(click(&mut view, 210.0, 20.0, now), open);
+        let clicked = click(&mut view, 210.0, 20.0, now);
+        assert_eq!(clicked, Some(Action::Update));
+
+        // It counts among the downloads, whether those are shown or not.
+        view.set_updating(Some(0.456), now);
+        assert_eq!(view.model.presentation(), Presentation::Download);
+        assert_eq!(view.loading.amount, "45%");
+        view.set_downloads(vec![download(1, Some(2))], now);
+        assert_eq!(view.loading.name, "2 downloads");
+        view.set_downloads(Vec::new(), now);
+        assert_eq!(view.loading.name, "LiveCapsule");
+
+        view.update_failed(now);
+        let failed = Presentation::Alert(Alert::UpdateFailed);
+        assert_eq!(view.model.presentation(), failed);
+        let page = Some(Action::Open("https://example.com/9".into()));
+        assert_eq!(click(&mut view, 210.0, 20.0, now), page);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
         view.set_release(release, now);
         let now = run(&mut view, now, 8000);
         view.pointer(PointerEvent::Left, now);

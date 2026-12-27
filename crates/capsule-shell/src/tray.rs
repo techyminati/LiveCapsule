@@ -35,7 +35,8 @@ pub enum TrayAction {
     /// Not on macOS, which has its own calendar to ask.
     SetCalendarLink,
     ToggleUpdates,
-    GetUpdate,
+    /// To the newer version.
+    Update,
     ToggleOpenAtLogin,
     Quit,
 }
@@ -63,6 +64,7 @@ pub struct TrayState {
     pub microphone: Option<bool>,
     /// A meeting with a video call is about to start.
     pub can_join: bool,
+    /// A newer version is there, and not on its way yet.
     pub has_update: bool,
 }
 
@@ -98,7 +100,7 @@ const ENTRIES: &[Entry] = &[
     Entry::Submenu("Options", OPTIONS),
     Entry::Separator,
     Entry::Version,
-    Entry::Item(TrayAction::GetUpdate, "Get the New Version"),
+    Entry::Item(TrayAction::Update, "Update Now"),
     Entry::Item(TrayAction::Quit, "Quit LiveCapsule"),
 ];
 
@@ -180,7 +182,7 @@ fn id(action: TrayAction) -> String {
         TrayAction::ToggleMeetings => "meetings".into(),
         TrayAction::SetCalendarLink => "calendar_link".into(),
         TrayAction::ToggleUpdates => "updates".into(),
-        TrayAction::GetUpdate => "get_update".into(),
+        TrayAction::Update => "update".into(),
         TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
         TrayAction::Quit => "quit".into(),
     }
@@ -208,7 +210,7 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
         TrayAction::ToggleMicrophone => state.microphone.is_some(),
         TrayAction::JoinMeeting => state.can_join,
         TrayAction::SetCalendarLink => state.settings.show_meetings,
-        TrayAction::GetUpdate => state.has_update,
+        TrayAction::Update => state.has_update,
         TrayAction::OpenShelf
         | TrayAction::ShowOn(_)
         | TrayAction::ToggleHideWhenIdle
@@ -252,7 +254,7 @@ fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
         | TrayAction::ClearShelf
         | TrayAction::JoinMeeting
         | TrayAction::SetCalendarLink
-        | TrayAction::GetUpdate
+        | TrayAction::Update
         | TrayAction::Quit => None,
     }
 }
@@ -639,7 +641,7 @@ mod tests {
                 "Options",
                 "---",
                 concat!("LiveCapsule ", env!("CARGO_PKG_VERSION")),
-                "Get the New Version",
+                "Update Now",
                 "Quit LiveCapsule",
             ]
         );
@@ -699,7 +701,7 @@ mod tests {
         let waiting = [
             TrayAction::JoinMeeting,
             TrayAction::SetCalendarLink,
-            TrayAction::GetUpdate,
+            TrayAction::Update,
             TrayAction::SkipPhase,
             TrayAction::ClearShelf,
             TrayAction::ToggleMicrophone,

@@ -238,6 +238,19 @@ impl Arrived {
     }
 }
 
+/// What an alert says about the app itself: a name, and a state or what a
+/// click does. `None` for every other alert. Shorter beside a housing.
+pub fn about_app(alert: Alert, version: &str, housing: bool) -> Option<(String, &'static str)> {
+    let what = if housing { "" } else { "Version " };
+    match alert {
+        Alert::Update => Some((format!("{what}{version}"), "Update")),
+        Alert::Updated => Some((format!("{what}{version}"), "Updated")),
+        Alert::UpdateFailed if housing => Some(("Failed".into(), "Get It")),
+        Alert::UpdateFailed => Some(("Update Failed".into(), "Get It")),
+        _ => None,
+    }
+}
+
 pub struct Frame<'a> {
     pub stage: Stage,
     pub width: f32,
@@ -433,7 +446,12 @@ fn alert_color(alert: Alert) -> Color {
     match alert {
         Alert::Charging(_) | Alert::FullyCharged | Alert::Break => green(),
         Alert::LowBattery(_) => red(),
-        Alert::Meeting | Alert::Update | Alert::Download | Alert::Downloaded => blue(),
+        Alert::Meeting
+        | Alert::Update
+        | Alert::UpdateFailed
+        | Alert::Download
+        | Alert::Downloaded => blue(),
+        Alert::Updated => green(),
         Alert::TimerDone => orange(),
         Alert::Focus | Alert::FocusDone => indigo(),
         _ => Color::WHITE,
@@ -692,7 +710,6 @@ impl Painter {
                         Alert::Charging(..=99)
                             | Alert::OnBattery(..=99)
                             | Alert::LowBattery(_)
-                            | Alert::Update
                             | Alert::Microphone
                     )
                 );
@@ -1317,10 +1334,17 @@ fn alert_content(
         Alert::LowBattery(p) => ("Low Battery", p, Color::WHITE),
         Alert::OnBattery(p) => ("On Battery", p, Color::WHITE),
         Alert::FullyCharged => ("Fully Charged", 100, tint),
-        Alert::Update => {
-            ending(canvas, frame.version, &alert_style(tint));
-            let white = alert_style(Color::WHITE);
-            text.draw(canvas, "New Version", &white, left, middle, None, ts);
+        Alert::Update | Alert::Updated | Alert::UpdateFailed => {
+            let (icon, icon_tint) = match alert {
+                Alert::Update => (Glyph::ArrowDown, tint),
+                Alert::Updated => (Glyph::Check, tint),
+                _ => (Glyph::Xmark, red()),
+            };
+            glyph::draw(canvas, icon, at, 1.0, icon_tint, ts);
+            let housing = frame.stage.notch.is_some();
+            let (name, verb) = about_app(alert, frame.version, housing).unwrap_or_default();
+            let end = ending(canvas, verb, &alert_style(tint));
+            named(text, canvas, frame, &name, (left, end, middle), ts);
             return;
         }
         Alert::Meeting => {

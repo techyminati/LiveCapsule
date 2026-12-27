@@ -182,6 +182,20 @@ pub struct Release {
     pub url: String,
 }
 
+/// How the app gets on with replacing itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Updating {
+    /// The share that is here, 0 to 1. Stays at 1 while the new version is
+    /// checked and put in place.
+    Downloading(f32),
+    /// Done. This is what to start now, in place of the running copy.
+    Installed(PathBuf),
+    /// This copy is not one that can replace itself.
+    ByHand,
+    /// The running copy is still in place.
+    Failed,
+}
+
 /// A file that a browser is still downloading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
@@ -235,6 +249,8 @@ pub enum PlatformEvent {
     Meeting(Option<Meeting>),
     /// `None` when this is the newest version, or nobody asked.
     Update(Option<Release>),
+    /// Only after someone asked for the update.
+    Updating(Updating),
 }
 
 /// Sends commands to whichever player is currently active.

@@ -25,26 +25,28 @@ const ARGS: &[&str] = &[
 ];
 
 pub fn command() -> Command {
-    let mut command = program();
+    let mut command = system("curl");
     command.args(ARGS);
     command
 }
 
+/// A program that comes with the system.
 #[cfg(not(windows))]
-fn program() -> Command {
-    Command::new("curl")
+pub fn system(program: &str) -> Command {
+    Command::new(program)
 }
 
 /// The full path, so that no other `curl.exe` is given a private link, and
 /// without a console window.
 #[cfg(windows)]
-fn program() -> Command {
+pub fn system(program: &str) -> Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let path = std::path::Path::new(&root)
         .join("System32")
-        .join("curl.exe");
+        .join(program)
+        .with_extension("exe");
     let mut command = Command::new(path);
     command.creation_flags(CREATE_NO_WINDOW);
     command

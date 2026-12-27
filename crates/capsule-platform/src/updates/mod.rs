@@ -4,7 +4,11 @@
 
 //! Looks for a newer release on GitHub, once a day. It reads where the "latest
 //! release" page leads, which is the page of the newest tag, and sends nothing
-//! about this computer.
+//! about this computer. Installs that release when someone asks for it.
+
+mod install;
+
+pub use install::{clean_up, install};
 
 use crate::{curl, Switch};
 use capsule_core::{PlatformEvent, Release};

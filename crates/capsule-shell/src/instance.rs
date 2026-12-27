@@ -7,14 +7,26 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Held for the life of the process.
 pub struct Guard {
     _lock: Option<File>,
 }
 
-/// `None` when another copy is already running.
-pub fn acquire() -> Option<Guard> {
+/// `None` when another copy is already running, and still is after `patience`.
+pub fn acquire(patience: Duration) -> Option<Guard> {
+    let start = Instant::now();
+    loop {
+        let guard = try_acquire();
+        if guard.is_some() || start.elapsed() >= patience {
+            return guard;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn try_acquire() -> Option<Guard> {
     match lock_path() {
         Some(path) => acquire_at(&path),
         None => {

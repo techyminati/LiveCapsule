@@ -10,7 +10,9 @@
 use capsule_core::*;
 use capsule_platform::{calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
-    autostart, instance, motion, open, settings,
+    autostart, instance, motion, open,
+    restart::{restart, UPDATED},
+    settings,
     tray::{Focus, Tray, TrayAction, TrayState},
 };
 use capsule_ui::{Action, IslandView};
@@ -30,6 +32,8 @@ enum Message {
 struct App {
     view: IslandView,
     messages: Receiver<Message>,
+    /// For what the app starts later.
+    events: Sender<PlatformEvent>,
     commands: Sender<MediaCommand>,
     calendar: Switch,
     updates: Switch,
@@ -37,14 +41,17 @@ struct App {
     /// On while the microphone is muted.
     microphone: Switch,
     settings: Settings,
-    /// The page of a newer version, once one is known.
-    release: Option<String>,
+    /// A newer version, once one is known.
+    release: Option<Release>,
+    /// The newer version is on its way.
+    updating: bool,
     tray: Option<Tray>,
     tray_state: TrayState,
 }
 
 impl App {
-    fn build(waker: Waker) -> Box<dyn Island> {
+    /// `updated` when this version has just replaced an older one.
+    fn build(waker: Waker, updated: bool) -> Box<dyn Island> {
         let (sender, messages) = channel();
 
         let (events, platform_events) = channel();
@@ -52,7 +59,7 @@ impl App {
         let updates = updates::spawn(events.clone(), env!("CARGO_PKG_VERSION"));
         let downloads = downloads::spawn(events.clone());
         let microphone = microphone::spawn(events.clone());
-        let controller = capsule_platform::spawn(events);
+        let controller = capsule_platform::spawn(events.clone());
         let forward = sender.clone();
         let wake = waker.clone();
         std::thread::spawn(move || {
@@ -93,9 +100,15 @@ impl App {
             .map_err(|error| log::warn!("no tray icon: {error}"))
             .ok();
 
+        let now = Instant::now();
+        let mut view = IslandView::new(settings, motion::reduced(), now);
+        if updated {
+            view.set_updated(env!("CARGO_PKG_VERSION"), now);
+        }
         Box::new(App {
-            view: IslandView::new(settings, motion::reduced(), Instant::now()),
+            view,
             messages,
+            events,
             commands,
             calendar,
             updates,
@@ -103,6 +116,7 @@ impl App {
             microphone,
             settings,
             release: None,
+            updating: false,
             tray,
             tray_state,
         })
@@ -112,7 +126,7 @@ impl App {
         let _ = self.commands.send(command);
     }
 
-    fn act(&self, action: Option<Action>) {
+    fn act(&mut self, action: Option<Action>, now: Instant) {
         let opened = match action {
             Some(Action::Media(command)) => {
                 self.send(command);
@@ -125,6 +139,10 @@ impl App {
             Some(Action::Open(address)) => open::url(&address),
             Some(Action::OpenFile(path)) => open::file(&path),
             Some(Action::Reveal(path)) => open::reveal(&path),
+            Some(Action::Update) => {
+                self.update(now);
+                Ok(())
+            }
             None => Ok(()),
         };
         if let Err(error) = opened {
@@ -132,7 +150,45 @@ impl App {
         }
     }
 
-    fn platform(&mut self, event: PlatformEvent, now: Instant) {
+    /// Fetches and installs the newer version, if there is one.
+    fn update(&mut self, now: Instant) {
+        if let Some(release) = self.release.as_ref().filter(|_| !self.updating) {
+            updates::install(self.events.clone(), release.version.clone());
+            self.updating = true;
+            self.view.set_updating(Some(0.0), now);
+        }
+    }
+
+    fn updating(&mut self, step: Updating, now: Instant) -> Flow {
+        if let Updating::Downloading(share) = step {
+            self.view.set_updating(Some(share), now);
+            return Flow::Continue;
+        }
+        self.updating = false;
+        match step {
+            Updating::Installed(app) => match restart(&app) {
+                Ok(()) => return Flow::Exit,
+                // It runs from the next start.
+                Err(error) => {
+                    log::warn!("{error}");
+                    self.release = None;
+                    self.view.set_release(None, now);
+                    self.view.set_updating(None, now);
+                }
+            },
+            Updating::Failed if self.settings.show_island => self.view.update_failed(now),
+            // The page has it for every system. Nothing else would show that an
+            // update failed while the island is off.
+            _ => {
+                self.view.set_updating(None, now);
+                let page = self.release.as_ref().map(|r| r.url.clone());
+                self.act(page.map(Action::Open), now);
+            }
+        }
+        Flow::Continue
+    }
+
+    fn platform(&mut self, event: PlatformEvent, now: Instant) -> Flow {
         match event {
             PlatformEvent::Media(media) => {
                 self.tray_state.has_media = media.is_some();
@@ -156,10 +212,12 @@ impl App {
             PlatformEvent::Downloaded(file) => self.view.set_downloaded(file, now),
             PlatformEvent::Meeting(meeting) => self.view.set_meeting(meeting, now),
             PlatformEvent::Update(release) => {
-                self.release = release.as_ref().map(|r| r.url.clone());
+                self.release.clone_from(&release);
                 self.view.set_release(release, now);
             }
+            PlatformEvent::Updating(step) => return self.updating(step, now),
         }
+        Flow::Continue
     }
 
     fn tray_action(&mut self, action: TrayAction, now: Instant) -> Flow {
@@ -184,12 +242,12 @@ impl App {
             TrayAction::CancelTimer => self.view.cancel_timer(now),
             TrayAction::OpenShelf => self.view.open_shelf(now),
             TrayAction::ClearShelf => self.view.clear_shelf(now),
-            TrayAction::ToggleMicrophone => self.act(self.view.toggle_microphone()),
+            TrayAction::ToggleMicrophone => self.act(self.view.toggle_microphone(), now),
             TrayAction::JoinMeeting => {
                 let link = self.view.join_meeting(now);
-                self.act(link.map(Action::Open));
+                self.act(link.map(Action::Open), now);
             }
-            TrayAction::GetUpdate => self.act(self.release.clone().map(Action::Open)),
+            TrayAction::Update => self.update(now),
             TrayAction::SetCalendarLink => set_calendar_link(),
             TrayAction::ToggleIsland => self.change(now, |s| s.show_island = !s.show_island),
             TrayAction::ShowOn(display) => self.change(now, |s| s.display = display),
@@ -235,7 +293,7 @@ impl App {
         self.tray_state.has_focus = self.view.has_focus();
         self.tray_state.has_files = self.view.has_files();
         self.tray_state.can_join = self.view.can_join();
-        self.tray_state.has_update = self.release.is_some();
+        self.tray_state.has_update = self.release.is_some() && !self.updating;
         if let Some(tray) = &mut self.tray {
             tray.update(self.tray_state);
         }
@@ -255,13 +313,12 @@ impl Island for App {
     fn wake(&mut self, now: Instant) -> Flow {
         self.view.set_clock(now, now_ms());
         while let Ok(message) = self.messages.try_recv() {
-            match message {
+            let flow = match message {
                 Message::Platform(event) => self.platform(event, now),
-                Message::Tray(action) => {
-                    if self.tray_action(action, now) == Flow::Exit {
-                        return Flow::Exit;
-                    }
-                }
+                Message::Tray(action) => self.tray_action(action, now),
+            };
+            if flow == Flow::Exit {
+                return Flow::Exit;
             }
         }
         self.update_tray();
@@ -271,7 +328,7 @@ impl Island for App {
     fn pointer(&mut self, event: PointerEvent, now: Instant) {
         self.view.set_clock(now, now_ms());
         let action = self.view.pointer(event, now);
-        self.act(action);
+        self.act(action, now);
         // The card can pause and cancel a timer, and join a meeting.
         self.update_tray();
     }
@@ -346,19 +403,23 @@ fn set_calendar_link() {
 fn set_calendar_link() {}
 
 fn main() -> ExitCode {
-    if std::env::args()
-        .nth(1)
-        .is_some_and(|a| a == "--version" || a == "-V")
-    {
+    let option = std::env::args().nth(1).unwrap_or_default();
+    if option == "--version" || option == "-V" {
         println!("LiveCapsule {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     env_logger::init();
-    let Some(_instance) = instance::acquire() else {
+    let updated = option == UPDATED;
+    // The copy that this one replaces may still be on its way out.
+    let patience = Duration::from_secs(if updated { 15 } else { 0 });
+    let Some(_instance) = instance::acquire(patience) else {
         eprintln!("LiveCapsule is already running.");
         return ExitCode::SUCCESS;
     };
-    match capsule_window::run(Box::new(App::build)) {
+    if updated {
+        updates::clean_up();
+    }
+    match capsule_window::run(Box::new(move |waker| App::build(waker, updated))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("LiveCapsule could not start: {error}");

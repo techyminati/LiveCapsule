@@ -12,6 +12,7 @@ repository.workspace = true
 [dependencies]
 capsule-core.workspace = true
 log.workspace = true
+sha2 = "0.11"
 
 # The Linux parsers and calendar links are also tested on other hosts.
 [dev-dependencies]

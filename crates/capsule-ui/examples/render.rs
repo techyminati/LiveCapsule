@@ -18,7 +18,7 @@ const NOTCH: Notch = Notch {
 };
 const STATES: &str = "idle compact expanded paused charging low empty expanding longtitle \
      volume muted output unplugged full mic micidle camera timer timercard timerdone timermusic \
-     titles meeting meetingsoon meetingcard update outputbattery focus focuscard break breakcard \
+     titles meeting meetingsoon meetingcard update updating updated updatefailed outputbattery focus focuscard break breakcard \
      focusdone longtimer download downloadunknown downloadalert downloaded downloadmusic shelf \
      shelfcard shelfhover shelfempty shelfdrop shelfdropmore shelffull shelfmusic micmuted \
      micmutedidle micmutedtimer micmutedcard michover micalert micalerton playhover";
@@ -249,11 +249,14 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
         }
         "update" => {
             let release = Release {
-                version: "1.2.0".into(),
+                version: "1.3.0".into(),
                 url: String::new(),
             };
             view.set_release(Some(release), start);
         }
+        "updating" => view.set_updating(Some(0.64), start),
+        "updated" => view.set_updated("1.3.0", start),
+        "updatefailed" => view.update_failed(start),
         "output" | "outputbattery" => {
             let output = |name: &str, kind, wireless| {
                 Some(AudioOutput {
