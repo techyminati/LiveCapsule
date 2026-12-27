@@ -65,8 +65,10 @@ They're all in the tray menu, under Options.
   first time. On Windows and Linux nothing happens until you choose Set Calendar Link and paste your
   calendar's private link into the text file that opens. Google Calendar calls it "Secret address in iCal
   format". Outlook gives you an ICS link when you publish a calendar.
-- **Check for Updates**: asks GitHub once a day if there's a newer version, and tells you if there is. It
-  only installs one when you say so. On by default.
+- **Check for Updates**: asks GitHub once a day if there's a newer version, and tells you if there is. If you
+  don't update, the pill mentions it again once a day. On by default.
+- **Update Automatically**: installs a new version by itself when you're not busy. Off by default, and it needs
+  Check for Updates.
 
 If you have more than one screen, Show On lets you keep the pill on the main one or have it follow your
 pointer.
@@ -97,6 +99,16 @@ There's more detail in the [install guide](docs/INSTALL.md).
 From version 1.3.0 on, LiveCapsule updates itself. The pill tells you when there's a new version. Click it, or
 choose Update Now in the tray menu. It downloads the new version, checks it, swaps it in and starts again,
 which takes a few seconds. A timer that's running ends when that happens, and the shelf forgets its files.
+
+If you miss the notice, it comes back once a day, at a random time between 10 in the morning and 8 in the
+evening. If your laptop was asleep or LiveCapsule wasn't running then, you see it a few minutes after it's
+back. It waits while a fullscreen app has the screen.
+
+With Update Automatically on, you don't have to click anything. It waits until there's no timer, the shelf is
+empty, nothing is downloading, no meeting is about to start or has just started, and no card is open, then
+installs the new version and starts again. If that fails, it tries again the next day, and you get the
+reminder in the meantime. It never opens a web page by itself. It can't do this for the Debian and Arch
+packages, which need your password, or where the app can't replace itself, so there you get the reminder.
 
 If you installed the Debian or Arch package, your system asks for your password, because the package manager
 does the installing. If the app sits somewhere it can't change, like on the disk image, you get the download page

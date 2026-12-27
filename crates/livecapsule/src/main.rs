@@ -8,9 +8,10 @@
 //! Connects the platform backends, the tray menu, and the island.
 
 use capsule_core::*;
-use capsule_platform::{calendar, downloads, microphone, updates, Switch};
+use capsule_platform::{alarm, calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
     autostart, instance, motion, open,
+    reminder::{self, Busy, Record},
     restart::{restart, UPDATED},
     settings,
     tray::{Focus, Tray, TrayAction, TrayState},
@@ -43,8 +44,16 @@ struct App {
     settings: Settings,
     /// A newer version, once one is known.
     release: Option<Release>,
-    /// The newer version is on its way.
-    updating: bool,
+    /// The newer version is on its way, and whether nobody asked for it.
+    updating: Option<bool>,
+    /// An update that is in place and waits for a good moment to start.
+    installed: Option<PathBuf>,
+    /// Whether this copy can replace itself unasked, once that was looked into.
+    unattended: Option<bool>,
+    /// What outlasts a restart about the newer version, and as last saved.
+    record: Record,
+    saved: Record,
+    alarm: Option<u64>,
     tray: Option<Tray>,
     tray_state: TrayState,
 }
@@ -100,6 +109,7 @@ impl App {
             .map_err(|error| log::warn!("no tray icon: {error}"))
             .ok();
 
+        let record = reminder::load();
         let now = Instant::now();
         let mut view = IslandView::new(settings, motion::reduced(), now);
         if updated {
@@ -116,7 +126,12 @@ impl App {
             microphone,
             settings,
             release: None,
-            updating: false,
+            updating: None,
+            installed: None,
+            unattended: None,
+            saved: record.clone(),
+            record,
+            alarm: None,
             tray,
             tray_state,
         })
@@ -150,13 +165,30 @@ impl App {
         }
     }
 
-    /// Fetches and installs the newer version, if there is one.
+    /// Installs the newer version, as someone asked.
     fn update(&mut self, now: Instant) {
-        if let Some(release) = self.release.as_ref().filter(|_| !self.updating) {
-            updates::install(self.events.clone(), release.version.clone());
-            self.updating = true;
-            self.view.set_updating(Some(0.0), now);
+        self.start_update(false, now);
+    }
+
+    /// Fetches and installs the newer version, or starts the one in place.
+    fn start_update(&mut self, unasked: bool, now: Instant) {
+        let version = self.release.as_ref().map(|r| r.version.clone());
+        let Some(version) = version.filter(|_| self.updating.is_none()) else {
+            return;
+        };
+        self.updating = Some(unasked);
+        if let Some(app) = self.installed.take() {
+            // Comes back to `updating`, which can end the app.
+            let _ = self
+                .events
+                .send(PlatformEvent::Updating(Updating::Installed(app)));
+            return;
         }
+        self.record.trying(&version, &chrono::Local::now());
+        // Before anything can go wrong, so that it is not tried in a loop.
+        self.save_record();
+        updates::install(self.events.clone(), version);
+        self.view.set_updating(Some(0.0), now);
     }
 
     fn updating(&mut self, step: Updating, now: Instant) -> Flow {
@@ -164,8 +196,13 @@ impl App {
             self.view.set_updating(Some(share), now);
             return Flow::Continue;
         }
-        self.updating = false;
+        let unasked = self.updating.take() == Some(true);
         match step {
+            // A timer may have started while it was on its way.
+            Updating::Installed(app) if unasked && self.busy(now).any() => {
+                self.installed = Some(app);
+                self.view.set_updating(None, now);
+            }
             Updating::Installed(app) => match restart(&app) {
                 Ok(()) => return Flow::Exit,
                 // It runs from the next start.
@@ -176,6 +213,12 @@ impl App {
                     self.view.set_updating(None, now);
                 }
             },
+            // Nobody asked, so nothing opens. The reminder takes over.
+            Updating::ByHand if unasked => {
+                self.unattended = Some(false);
+                self.view.set_updating(None, now);
+            }
+            Updating::Failed if unasked => self.view.set_updating(None, now),
             Updating::Failed if self.settings.show_island => self.view.update_failed(now),
             // The page has it for every system. Nothing else would show that an
             // update failed while the island is off.
@@ -186,6 +229,73 @@ impl App {
             }
         }
         Flow::Continue
+    }
+
+    fn busy(&self, now: Instant) -> Busy {
+        Busy {
+            timer: self.view.has_timer(),
+            files: self.view.has_files(),
+            download: self.view.has_downloads(),
+            meeting: self.view.meeting_close(now),
+            card: self.view.has_card(),
+        }
+    }
+
+    /// Installs a newer version unasked, or reminds of it, when the time is
+    /// right for either. Cheap enough to call after anything that happens.
+    fn follow_update(&mut self, now: Instant) {
+        let time = chrono::Local::now();
+        let mut alarm = None;
+        let release = self.release.as_ref().map(|r| r.version.clone());
+        if let Some(version) = release.filter(|_| self.settings.check_for_updates) {
+            self.note_reminded(&version, &time);
+            self.record.settle(&time);
+            let unasked = self.record.takes_care(
+                &self.settings,
+                &version,
+                self.installed.is_some(),
+                || *self.unattended.get_or_insert_with(updates::installs_itself),
+                &time,
+            );
+            if unasked || self.updating.is_some() {
+                self.view.forget_reminder();
+                if unasked && !self.busy(now).any() {
+                    self.start_update(true, now);
+                }
+            } else if !self.view.reminding() {
+                // A version not spoken of yet is news at once.
+                if self.record.version != version || self.record.check(&time, reminder::random()) {
+                    self.view.remind(now);
+                    self.note_reminded(&version, &time);
+                }
+                if !self.view.reminding() {
+                    alarm = self.record.due_ms();
+                }
+            }
+            self.save_record();
+        } else {
+            self.view.forget_reminder();
+        }
+        if self.alarm != alarm {
+            self.alarm = alarm;
+            alarm::set(alarm);
+        }
+    }
+
+    fn note_reminded(&mut self, version: &str, time: &chrono::DateTime<chrono::Local>) {
+        if self.view.take_reminded() {
+            self.record.shown(version, time, reminder::random());
+        }
+    }
+
+    fn save_record(&mut self) {
+        if self.record == self.saved {
+            return;
+        }
+        self.saved.clone_from(&self.record);
+        if let Err(error) = reminder::save(&self.record) {
+            log::warn!("could not note the update: {error}");
+        }
     }
 
     fn platform(&mut self, event: PlatformEvent, now: Instant) -> Flow {
@@ -216,6 +326,8 @@ impl App {
                 self.view.set_release(release, now);
             }
             PlatformEvent::Updating(step) => return self.updating(step, now),
+            // `wake` looks at the time after every event.
+            PlatformEvent::Alarm => {}
         }
         Flow::Continue
     }
@@ -277,6 +389,9 @@ impl App {
                 self.change(now, |s| s.check_for_updates = !s.check_for_updates);
                 self.updates.set(self.settings.check_for_updates);
             }
+            TrayAction::ToggleAutoUpdate => {
+                self.change(now, |s| s.update_automatically = !s.update_automatically);
+            }
             TrayAction::ToggleOpenAtLogin => {
                 if let Err(error) = autostart::set_enabled(!self.tray_state.open_at_login) {
                     log::warn!("could not change open at login: {error}");
@@ -293,7 +408,7 @@ impl App {
         self.tray_state.has_focus = self.view.has_focus();
         self.tray_state.has_files = self.view.has_files();
         self.tray_state.can_join = self.view.can_join();
-        self.tray_state.has_update = self.release.is_some() && !self.updating;
+        self.tray_state.has_update = self.release.is_some() && self.updating.is_none();
         if let Some(tray) = &mut self.tray {
             tray.update(self.tray_state);
         }
@@ -321,6 +436,7 @@ impl Island for App {
                 return Flow::Exit;
             }
         }
+        self.follow_update(now);
         self.update_tray();
         Flow::Continue
     }
@@ -329,6 +445,7 @@ impl Island for App {
         self.view.set_clock(now, now_ms());
         let action = self.view.pointer(event, now);
         self.act(action, now);
+        self.follow_update(now);
         // The card can pause and cancel a timer, and join a meeting.
         self.update_tray();
     }
@@ -336,6 +453,7 @@ impl Island for App {
     fn files(&mut self, event: FileDrag, now: Instant) {
         self.view.set_clock(now, now_ms());
         self.view.files(event, now);
+        self.follow_update(now);
         self.update_tray();
     }
 
@@ -357,11 +475,14 @@ impl Island for App {
     fn set_covered(&mut self, covered: bool, now: Instant) {
         self.view.set_clock(now, now_ms());
         self.view.set_covered(covered, now);
+        self.follow_update(now);
     }
 
     fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.view.set_clock(now, now_ms());
         self.view.draw(canvas, now);
+        // An alert, a card, or a timer may just have ended.
+        self.follow_update(now);
         // A timer can also end by itself, and a meeting come near.
         if self.tray_state.has_timer != self.view.has_timer()
             || self.tray_state.can_join != self.view.can_join()

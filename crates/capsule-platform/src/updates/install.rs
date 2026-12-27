@@ -23,6 +23,8 @@ use std::time::Duration;
 /// Holds the download, next to what it replaces, so that putting it in place
 /// is only a change of names.
 const STAGE: &str = ".livecapsule-update";
+/// Made and removed to learn whether a folder can be written to.
+const PROBE: &str = ".livecapsule-probe";
 /// In bytes. A release is about 5 MB.
 const LARGEST: &str = "100000000";
 const POLL: Duration = Duration::from_millis(200);
@@ -67,6 +69,22 @@ pub fn install(events: Sender<PlatformEvent>, version: String) {
         };
         let _ = events.send(PlatformEvent::Updating(end));
     });
+}
+
+/// Whether [`install`] can replace this copy with nobody there: not a package,
+/// which needs a password, and not somewhere it may not write.
+pub fn installs_itself() -> bool {
+    std::env::current_exe().is_ok_and(|program| unattended(&program))
+}
+
+fn unattended(program: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    if package::of(program).is_some() {
+        return false;
+    }
+    let folder = unit(program).and_then(|target| target.parent().map(Path::to_path_buf));
+    archive("0.0.0").is_some()
+        && folder.is_some_and(|folder| Stage::new(&folder.join(PROBE)).is_ok())
 }
 
 /// Removes what the copy before this one could not: on Windows, a program that
@@ -508,6 +526,25 @@ mod tests {
             assert_eq!(found, Path::new("/Applications/LiveCapsule 2.app"));
             assert_eq!(unit(Path::new("/code/target/debug/livecapsule")), None);
         }
+    }
+
+    #[test]
+    fn a_copy_updates_unattended_only_where_it_may_write() {
+        let dir = folder("unattended");
+        let program = |folder: &Path| {
+            executable(&folder.join(if cfg!(target_os = "macos") {
+                "LiveCapsule.app"
+            } else {
+                "livecapsule"
+            }))
+        };
+        assert!(unattended(&program(&dir)));
+        assert!(!dir.join(PROBE).exists());
+        assert!(!unattended(&program(&dir.join("missing"))));
+        if cfg!(target_os = "macos") {
+            assert!(!unattended(&dir.join("livecapsule")), "not in a bundle");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]

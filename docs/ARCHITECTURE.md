@@ -88,7 +88,7 @@ Links found in calendar events open only if they are `https` and on a list of kn
 
 ## Updating itself
 
-Only when someone clicks Update, `capsule-platform/src/updates/install.rs`:
+When someone clicks Update, or unasked with Update Automatically, `capsule-platform/src/updates/install.rs`:
 
 1. Downloads the release's file for this system and `SHA256SUMS`, next to what it will replace.
 2. Compares the checksum. It guards against a damaged download. Trust in where the file comes from rests on
@@ -101,6 +101,20 @@ Only when someone clicks Update, `capsule-platform/src/updates/install.rs`:
    takes over the process, because systemd would stop a child together with its parent.
 
 CI goes through steps 1 to 4 on every system with a version that is already published.
+
+### Reminding, and updating unasked
+
+`capsule-shell/src/reminder.rs` decides both from the time, a random number, and `update.json`, which holds when
+the version was last spoken of, when to speak of it next, and the last attempt to install one. It lives in the
+state folder, not with the settings: `~/Library/Application Support/LiveCapsule`, `%LOCALAPPDATA%\LiveCapsule`,
+or `~/.local/state/livecapsule`. The app looks again after each event, and `capsule-platform/src/alarm.rs` wakes
+it at the planned moment: the battery watch on Windows and macOS compares the clock every two seconds as it
+already runs, and Linux sets a `timerfd` on the wall clock. Both notice a moment that passed while the computer
+slept.
+
+Unasked, a version is installed only if this copy can replace itself without a password, at most once a day for
+each version, and when a restart would lose nothing. If something starts while it downloads, the restart waits.
+Nothing opens when it fails.
 
 ## Idle cost
 

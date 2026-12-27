@@ -8,7 +8,7 @@
 
 mod install;
 
-pub use install::{clean_up, install};
+pub use install::{clean_up, install, installs_itself};
 
 use crate::{curl, Switch};
 use capsule_core::{PlatformEvent, Release};

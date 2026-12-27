@@ -114,7 +114,10 @@ account can read it.
 
 ## Updating from the app
 
-Update Now in the tray menu installs the newest release, from version 1.3.0 on.
+Update Now in the tray menu installs the newest release, from version 1.3.0 on. With Options, Update
+Automatically on, that happens without a click, once nothing is going on that a restart would lose. It is off by
+default. It does not work for the Debian and Arch packages, which ask for a password, or for a copy that cannot
+be changed where it is. Those remind you once a day.
 
 | Installed as | What happens |
 | --- | --- |

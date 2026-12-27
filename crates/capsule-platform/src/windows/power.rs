@@ -27,6 +27,9 @@ pub fn spawn(events: Sender<PlatformEvent>) {
                     }
                     sent = Some(state);
                 }
+                if crate::alarm::rang() && events.send(PlatformEvent::Alarm).is_err() {
+                    return;
+                }
                 thread::sleep(INTERVAL);
             }
         });
