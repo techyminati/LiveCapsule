@@ -231,7 +231,7 @@ fn normalizer(points: impl Iterator<Item = Pt> + Clone) -> Option<(Pt, f64)> {
         .fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
     let center = (sum.0 / n, sum.1 / n);
     let spread = points.map(|p| distance(center, p)).sum::<f64>() / n;
-    (spread > 1e-8).then(|| (center, std::f64::consts::SQRT_2 / spread))
+    (spread > 1e-8).then_some((center, std::f64::consts::SQRT_2 / spread))
 }
 
 /// Least squares over the normalized linear equations, with the last entry 1.

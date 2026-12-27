@@ -211,7 +211,7 @@ impl Guide {
             } else {
                 length.min(MAX_TOWARD)
             };
-            (length > DEADZONE).then(|| (x / length * shown, y / length * shown))
+            (length > DEADZONE).then_some((x / length * shown, y / length * shown))
         });
 
         let dim = quality.is_some_and(|q| q < QUALITY_FLOOR);

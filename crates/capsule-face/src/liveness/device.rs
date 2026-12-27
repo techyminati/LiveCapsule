@@ -255,7 +255,7 @@ impl Edges {
         let [left, right, top, bottom] = self.lines(face);
         let cross = |a: &Line, b: &Line| {
             let det = a.cos * b.sin - a.sin * b.cos;
-            (det.abs() > 0.2).then(|| {
+            (det.abs() > 0.2).then_some({
                 (
                     center.0 + (a.rho * b.sin - a.sin * b.rho) / det,
                     center.1 + (a.cos * b.rho - a.rho * b.cos) / det,

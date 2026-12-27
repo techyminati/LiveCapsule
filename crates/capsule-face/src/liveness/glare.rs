@@ -62,7 +62,7 @@ impl Hole {
         let half_width = (hi.0 - lo.0) / 2.0 * width;
         // A floor, so that a nearly shut outline still covers what it should.
         let half_height = ((hi.1 - lo.1) / 2.0 * height).max(half_width * least_height);
-        (half_width > 0.0).then(|| Hole {
+        (half_width > 0.0).then_some(Hole {
             center: ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0),
             axes: (half_width, half_height),
         })

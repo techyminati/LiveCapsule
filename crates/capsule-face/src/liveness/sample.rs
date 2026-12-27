@@ -119,5 +119,5 @@ fn openness(eye: &[Pt]) -> Option<f64> {
     }
     let (lo, hi) = bounds(eye)?;
     let width = hi.0 - lo.0;
-    (width > 0.0).then(|| (hi.1 - lo.1) / width)
+    (width > 0.0).then_some((hi.1 - lo.1) / width)
 }
