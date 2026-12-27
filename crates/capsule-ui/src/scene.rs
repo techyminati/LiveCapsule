@@ -10,6 +10,7 @@ use capsule_core::{Canvas, Meeting, Notch, NowPlaying, OutputKind, Rect, Volume,
 use capsule_draw::{
     artwork::Artwork,
     glyph::{self, Glyph},
+    picture::{self, Picture},
     shape,
     text::{Clip, Style, TextEngine},
     waveform, Color, Path, Pixmap, PixmapMut, Transform,
@@ -596,7 +597,7 @@ fn bubble(
             text.draw(canvas, &value, &digits, x, center.1, None, ts);
         }
         Some(Activity::Download) => loading_ring(canvas, frame, center, 1.0, color, ts),
-        Some(_) => glyph::draw(canvas, Glyph::Tray, center, 1.0, color, ts),
+        Some(_) => picture_at(canvas, Picture::Tray, center, 23.0, frame.bubble_alpha, ts),
         None => {}
     }
 }
@@ -993,11 +994,11 @@ impl Painter {
                 fill_rect(layer, place, EXPANDED_RADIUS - inset, lit, inner);
                 let words = style(14.5, 600, Color::WHITE);
                 let label = "Drop Files Here";
-                let all = 17.0 + 9.0 + text.measure(label, &words);
+                let all = 27.0 + 8.0 + text.measure(label, &words);
                 let (start, middle) = (x + (EXPANDED.0 - all) / 2.0, y + SHELF_HEIGHT / 2.0);
-                let tint = if frame.dropping { blue() } else { Color::WHITE };
-                glyph::draw(layer, Glyph::Tray, (start + 8.5, middle), 1.0, tint, inner);
-                text.draw(layer, label, &words, start + 26.0, middle, None, inner);
+                let at = (start + 13.5, middle);
+                picture_at(layer, Picture::Tray, at, 30.0, 1.0, inner);
+                text.draw(layer, label, &words, start + 35.0, middle, None, inner);
                 return;
             }
             for (index, tile) in frame.tiles.iter().enumerate() {
@@ -1046,7 +1047,8 @@ impl Painter {
             let (blur, _) = arriving(frame, alpha, ts);
             self.layered(canvas, alpha, blur, clip, ts, |text, layer| {
                 let at = (shape.x + 19.0, middle);
-                glyph::draw(layer, Glyph::Calendar, at, 0.94, blue(), ts);
+                let day = frame.meeting.map(|m| m.day);
+                calendar(text, layer, day, at, ts);
                 let digits = Style {
                     tabular: true,
                     ..alert_style(Color::WHITE)
@@ -1093,7 +1095,7 @@ impl Painter {
                 let count;
                 let value = if tint == Color::WHITE {
                     let at = (shape.x + 19.0, middle);
-                    glyph::draw(layer, Glyph::Tray, at, 1.0, tint, ts);
+                    picture_at(layer, Picture::Tray, at, 23.0, 1.0, ts);
                     count = frame
                         .tiles
                         .iter()
@@ -1191,6 +1193,48 @@ pub fn mic_on_card(music: bool) -> (f32, f32) {
     (EXPANDED.0 - right, y)
 }
 
+fn picture_at(
+    canvas: &mut PixmapMut,
+    picture: Picture,
+    (x, y): (f32, f32),
+    side: f32,
+    opacity: f32,
+    ts: Transform,
+) {
+    let rect = Rect::new(x - side / 2.0, y - side / 2.0, side, side);
+    picture::draw(canvas, picture, rect, 0.0, opacity, ts);
+}
+
+/// A calendar page with the day of the meeting on it.
+fn calendar(
+    text: &mut TextEngine,
+    canvas: &mut PixmapMut,
+    day: Option<u8>,
+    (x, y): (f32, f32),
+    ts: Transform,
+) {
+    picture_at(canvas, Picture::Calendar, (x, y), 21.0, 1.0, ts);
+    if let Some(day) = day {
+        let digits = style(10.0, 700, gray(0x1c));
+        let day = day.to_string();
+        let start = x - text.measure(&day, &digits) / 2.0;
+        text.draw(canvas, &day, &digits, start, y + 2.4, None, ts);
+    }
+}
+
+/// Systems say that something is worn, but not what it looks like.
+fn device_picture(kind: OutputKind, name: &str) -> Picture {
+    let name = name.to_lowercase();
+    let in_ear = ["buds", "pods", "earphone"]
+        .iter()
+        .any(|w| name.contains(w));
+    match kind {
+        OutputKind::Headphones if in_ear && !name.contains("max") => Picture::Earbuds,
+        OutputKind::Headphones => Picture::Headphones,
+        OutputKind::BuiltIn | OutputKind::Other => Picture::Speaker,
+    }
+}
+
 /// A stack of files, as Finder would show it, with its name below.
 fn shelf_tile(
     text: &mut TextEngine,
@@ -1211,18 +1255,23 @@ fn shelf_tile(
         1.0
     };
     if tile.folder {
-        let color = with_alpha(Color::from_rgba8(0x64, 0xb5, 0xf6, 255), opacity);
-        glyph::draw(canvas, Glyph::Folder, center, size, color, ts);
+        picture_at(canvas, Picture::Folder, center, 48.0 * size, opacity, ts);
     } else {
-        let paper = with_alpha(gray(0xf2), opacity);
+        let side = 47.5 * size;
         let mut front = center;
         if tile.count > 1 {
             let behind = (center.0 + 3.0, center.1 - 2.0);
-            let color = with_alpha(gray(0x9a), opacity);
-            glyph::draw(canvas, Glyph::Page, behind, size * 0.95, color, ts);
+            picture_at(
+                canvas,
+                Picture::Page,
+                behind,
+                side * 0.97,
+                opacity * 0.6,
+                ts,
+            );
             front = (center.0 - 2.0, center.1 + 1.0);
         }
-        glyph::draw(canvas, Glyph::Page, front, size * 0.98, paper, ts);
+        picture_at(canvas, Picture::Page, front, side, opacity, ts);
         let kind = style(11.0 * size, 700, with_alpha(gray(0x5c), opacity));
         let start = front.0 - text.measure(&tile.kind, &kind) / 2.0;
         text.draw(canvas, &tile.kind, &kind, start, front.1 + 9.0, None, ts);
@@ -1348,12 +1397,12 @@ fn alert_content(
             return;
         }
         Alert::Meeting => {
-            glyph::draw(canvas, Glyph::Calendar, at, 0.94, tint, ts);
             let when = match frame.minutes {
                 m if m > 0 => format!("in {m} min"),
                 _ => "Now".to_string(),
             };
             let end = ending(canvas, &when, &quiet_style());
+            calendar(text, canvas, frame.meeting.map(|m| m.day), at, ts);
             let title = frame.meeting.map_or("", |m| m.title.as_str());
             named(text, canvas, frame, title, (left, end, middle), ts);
             return;
@@ -1377,7 +1426,7 @@ fn alert_content(
             return;
         }
         Alert::ShelfFull => {
-            glyph::draw(canvas, Glyph::Tray, at, 1.0, tint, ts);
+            picture_at(canvas, Picture::Tray, at, 23.0, 1.0, ts);
             ending(canvas, "Shelf Full", &alert_style(tint));
             return;
         }
@@ -1429,15 +1478,8 @@ fn alert_content(
             return;
         }
         Alert::Output(kind) => {
-            let icon = if kind == OutputKind::Headphones {
-                Glyph::Headphones
-            } else {
-                Glyph::Speaker {
-                    waves: 3,
-                    muted: false,
-                }
-            };
-            glyph::draw(canvas, icon, at, 1.0, Color::WHITE, ts);
+            let picture = device_picture(kind, frame.output_name);
+            picture_at(canvas, picture, at, 23.0, 1.0, ts);
             let end = match frame.output_battery {
                 Some(percent) => {
                     let color = if percent <= 20 { red() } else { Color::WHITE };
@@ -1563,11 +1605,7 @@ fn artwork(
     match track.art {
         Some(art) => art.draw(canvas, rect, radius, opacity, ts),
         None => {
-            let tile = Color::from_rgba8(0x1c, 0x1c, 0x1e, 255);
-            fill_rect(canvas, rect, radius, with_alpha(tile, opacity), ts);
-            let note = with_alpha(gray(0x8e), opacity);
-            let size = rect.height / 36.0;
-            glyph::draw(canvas, Glyph::MusicNote, rect.center(), size, note, ts);
+            picture::draw(canvas, Picture::Cover, rect, radius, opacity, ts);
         }
     }
 }

@@ -10,6 +10,7 @@
 
 pub mod artwork;
 pub mod glyph;
+pub mod picture;
 pub mod shape;
 pub mod text;
 pub mod waveform;

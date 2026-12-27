@@ -476,6 +476,7 @@ impl Event {
             title: self.title.clone(),
             starts_at_ms: ms(start)?,
             ends_at_ms: ms(start.checked_add(self.length_s(local))?)?,
+            day: local.timestamp_opt(start, 0).single()?.day() as u8,
             link: self.link.clone(),
         })
     }

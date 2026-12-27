@@ -146,6 +146,7 @@ mod tests {
             title: id.into(),
             starts_at_ms,
             ends_at_ms: starts_at_ms + 30 * MINUTE,
+            day: 15,
             link: link.map(str::to_string),
         }
     }

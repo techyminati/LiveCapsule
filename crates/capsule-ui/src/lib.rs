@@ -1601,6 +1601,7 @@ mod tests {
             title: "Design standup".into(),
             starts_at_ms: T0 + minutes * 60_000,
             ends_at_ms: T0 + (minutes + 30) * 60_000,
+            day: 15,
             link: link.then(|| "https://meet.google.com/abc".into()),
         })
     }

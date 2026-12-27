@@ -242,6 +242,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
                 title: "Design standup".into(),
                 starts_at_ms,
                 ends_at_ms: starts_at_ms + 30 * 60_000,
+                day: 15,
                 link: Some("https://meet.google.com/abc".into()),
             };
             view.set_clock(start, now_ms());

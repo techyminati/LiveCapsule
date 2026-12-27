@@ -15,7 +15,10 @@ use objc2_event_kit::{
     EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStatus, EKEventStore,
     EKEventStoreChangedNotification, EKParticipantStatus,
 };
-use objc2_foundation::{NSBundle, NSDate, NSError, NSNotification, NSNotificationCenter, NSString};
+use objc2_foundation::{
+    NSBundle, NSCalendar, NSCalendarUnit, NSDate, NSError, NSNotification, NSNotificationCenter,
+    NSString,
+};
 use std::ptr::NonNull;
 use std::sync::mpsc::Sender;
 
@@ -194,6 +197,8 @@ fn meeting(event: &EKEvent) -> Option<Meeting> {
             title: event.title().to_string(),
             starts_at_ms,
             ends_at_ms: ms(&event.endDate()),
+            day: NSCalendar::currentCalendar()
+                .component_fromDate(NSCalendarUnit::Day, &event.startDate()) as u8,
             link: first_link(
                 [&url, &location, &notes]
                     .into_iter()

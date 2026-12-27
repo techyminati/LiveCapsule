@@ -166,6 +166,8 @@ pub struct Meeting {
     /// Unix epoch milliseconds.
     pub starts_at_ms: u64,
     pub ends_at_ms: u64,
+    /// The day of the month it starts on, where the person is.
+    pub day: u8,
     /// The `https` address of a video call, when the event has one.
     pub link: Option<String>,
 }
