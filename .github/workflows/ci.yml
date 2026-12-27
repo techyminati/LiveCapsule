@@ -35,14 +35,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: check-${{ matrix.os }}
+          # So that the run with the fix does not compile everything again.
+          cache-on-failure: true
+          # Other branches and tags read the caches of main. Their own copies
+          # would only push those out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all -- --check
+      # Each of these runs even when one before it failed: one run then shows all
+      # that is wrong, and leaves a cache with everything in it.
       - name: Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast
       # Downloads a published version and puts it in the place of another.
       - name: Test the updater
+        if: ${{ !cancelled() }}
         run: cargo test -p capsule-platform --locked -- --ignored a_published_release
 
   build:
@@ -101,6 +111,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: build-${{ matrix.id }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         env:
@@ -220,6 +231,9 @@ jobs:
     timeout-minutes: 45
     container:
       image: archlinux:latest
+    env:
+      # The builder's, named here so that the cache finds it too.
+      CARGO_HOME: /home/builder/.cargo
     steps:
       # Install git before checkout: the checkout action runs inside this container.
       - name: Install build tools
@@ -229,9 +243,15 @@ jobs:
 
       - uses: actions/checkout@v5
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: arch
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Build package as a non-root user
         run: |
-          chown -R builder:builder "$GITHUB_WORKSPACE"
+          mkdir -p "$CARGO_HOME"
+          chown -R builder:builder "$GITHUB_WORKSPACE" "$CARGO_HOME"
           runuser -u builder -- bash -c \
             "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --noconfirm --cleanbuild --force"
 

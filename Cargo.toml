@@ -43,5 +43,6 @@ opt-level = 2
 
 [profile.release]
 codegen-units = 1
-lto = true
+# With full LTO the last step took 1.7 times as long, for a file 4 % smaller.
+lto = "thin"
 strip = true
