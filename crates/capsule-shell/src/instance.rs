@@ -107,7 +107,13 @@ mod tests {
         assert!(first.is_some());
         assert!(acquire_at(&path).is_none());
         drop(first);
-        assert!(acquire_at(&path).is_some());
+        // A program that another test starts right now holds a copy of the lock
+        // until it runs.
+        let free = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            acquire_at(&path).is_some()
+        });
+        assert!(free);
         let _ = fs::remove_dir_all(&dir);
     }
 

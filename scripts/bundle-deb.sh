@@ -30,11 +30,12 @@ esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 desktop="$root/packaging/linux/livecapsule.desktop"
+policy="$root/packaging/linux/org.cipheros.livecapsule.policy"
 icon="$root/assets/icon.png"
 license="$root/LICENSE"
 ofl="$root/assets/Inter-OFL.txt"
 
-for file in "$binary" "$desktop" "$icon" "$license" "$ofl"; do
+for file in "$binary" "$desktop" "$policy" "$icon" "$license" "$ofl"; do
     if [ ! -f "$file" ]; then
         echo "missing: $file" >&2
         exit 1
@@ -46,9 +47,11 @@ trap 'rm -rf "$work"' EXIT
 pkg="$work/livecapsule_${version}_${arch}"
 
 mkdir -p "$pkg/usr/bin" "$pkg/usr/share/applications" \
-    "$pkg/usr/share/icons/hicolor/1024x1024/apps" "$pkg/usr/share/doc/livecapsule"
+    "$pkg/usr/share/icons/hicolor/1024x1024/apps" "$pkg/usr/share/doc/livecapsule" \
+    "$pkg/usr/share/polkit-1/actions"
 install -m 755 "$binary" "$pkg/usr/bin/livecapsule"
 install -m 644 "$desktop" "$pkg/usr/share/applications/livecapsule.desktop"
+install -m 644 "$policy" "$pkg/usr/share/polkit-1/actions/org.cipheros.livecapsule.policy"
 install -m 644 "$icon" "$pkg/usr/share/icons/hicolor/1024x1024/apps/livecapsule.png"
 install -m 644 "$license" "$pkg/usr/share/doc/livecapsule/LICENSE"
 install -m 644 "$ofl" "$pkg/usr/share/doc/livecapsule/Inter-OFL.txt"
@@ -62,7 +65,7 @@ Architecture: $arch
 Maintainer: LiveCapsule contributors
 Installed-Size: $installed_size
 Depends: libc6
-Recommends: curl, upower, pulseaudio-utils, pipewire-bin, xdg-utils, pkexec | policykit-1
+Recommends: curl, upower, pulseaudio-utils, pipewire-bin, xdg-utils, pkexec | policykit-1, zenity | kdialog
 Section: utils
 Priority: optional
 Description: A dynamic island for laptops
@@ -70,7 +73,9 @@ Description: A dynamic island for laptops
  current media and battery state. It reads media over MPRIS and battery
  state over UPower, and uses curl for album art, calendars, and updates.
  With pactl it follows volume, the output device, and the microphone, and
- with pw-dump cameras used through PipeWire.
+ with pw-dump cameras used through PipeWire. The unlock sound plays through
+ pw-play or paplay, whichever is installed. The face unlock asks who you
+ are through polkit, and its questions with zenity or kdialog.
  The Inter font is licensed under the SIL Open Font License 1.1, see
  /usr/share/doc/livecapsule/Inter-OFL.txt.
 CONTROL

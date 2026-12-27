@@ -640,6 +640,11 @@ impl Painter {
         self.text.measure(text, style)
     }
 
+    /// For what is drawn apart from the island, so that fonts load once.
+    pub fn text(&mut self) -> &mut TextEngine {
+        &mut self.text
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, frame: &Frame<'_>) {
         canvas.pixels.fill(0);
         if frame.width < 2.0 || frame.height < 2.0 {

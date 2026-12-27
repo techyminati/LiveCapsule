@@ -25,9 +25,16 @@ use std::time::Duration;
 const STAGE: &str = ".livecapsule-update";
 /// Made and removed to learn whether a folder can be written to.
 const PROBE: &str = ".livecapsule-probe";
-/// In bytes. A release is about 5 MB.
+/// In bytes. A release is about 20 MB.
 const LARGEST: &str = "100000000";
 const POLL: Duration = Duration::from_millis(200);
+/// What the archive has next to the program that is replaced along with it: the
+/// part for the lock screen, which the program copies to where Windows finds it.
+const BESIDE: &[&str] = if cfg!(windows) {
+    &["capsule_signin.dll"]
+} else {
+    &[]
+};
 
 enum Trouble {
     /// This copy is not ours to replace, such as one in a folder that belongs
@@ -138,6 +145,13 @@ fn replace(
         return Err(format!("{archive} does not run here").into());
     }
     swap(&new, &target, &stage.0.join("old")).map_err(|e| e.to_string())?;
+    for name in BESIDE {
+        // The app is new already. Without this only the face unlock's set-up
+        // would miss something, and it says so.
+        if let Err(error) = bring_along(name, &new, &target, &stage.0) {
+            log::warn!("{name} stays as it was: {error}");
+        }
+    }
     Ok(target)
 }
 
@@ -367,6 +381,17 @@ fn swap(new: &Path, target: &Path, old: &Path) -> io::Result<()> {
     })
 }
 
+/// Puts the file called `name` next to `new` in the place of the one next to
+/// `target`, if there is one.
+fn bring_along(name: &str, new: &Path, target: &Path, stage: &Path) -> io::Result<()> {
+    let (from, to) = (new.with_file_name(name), target.with_file_name(name));
+    if to.exists() {
+        swap(&from, &to, &stage.join(name))
+    } else {
+        rename(&from, &to)
+    }
+}
+
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     // A virus scanner can hold a new file for a moment.
     let mut tries = if cfg!(windows) { 15 } else { 1 };
@@ -514,6 +539,26 @@ mod tests {
         swap(&new, &target, &old).expect("swap");
         assert_eq!(fs::read(&target).expect("read"), b"2");
         assert_eq!(fs::read(&old).expect("read"), b"1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_belongs_to_the_program_comes_along() {
+        let dir = folder("beside");
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        for (dir, text) in [(&old, "1"), (&new, "2")] {
+            fs::create_dir(dir).expect("create");
+            fs::write(dir.join("part"), text).expect("write");
+        }
+        fs::write(new.join("more"), "2").expect("write");
+        let bring = |name| bring_along(name, &new.join("program"), &old.join("program"), &dir);
+        bring("part").expect("replace");
+        bring("more").expect("add");
+        // There is no newer one.
+        assert!(bring("part").is_err());
+        for name in ["part", "more"] {
+            assert_eq!(fs::read(old.join(name)).expect("read"), b"2");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

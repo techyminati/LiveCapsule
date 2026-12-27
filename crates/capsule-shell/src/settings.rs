@@ -97,6 +97,7 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use capsule_core::FaceSettings;
 
     #[test]
     fn missing_or_corrupt_text_gives_defaults() {
@@ -128,6 +129,11 @@ mod tests {
             check_for_updates: true,
             update_automatically: true,
             show_lens: false,
+            face: FaceSettings {
+                enabled: true,
+                seconds: 8,
+                ..FaceSettings::default()
+            },
         };
         save_to(&path, &settings).expect("save");
         assert_eq!(load_from(&path), settings);

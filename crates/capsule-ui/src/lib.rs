@@ -4,6 +4,8 @@
 
 //! The island itself: which presentation to show, how it moves, what it draws.
 
+mod enrolling;
+mod face;
 mod files;
 mod model;
 mod scene;
@@ -69,6 +71,10 @@ pub enum Action {
     Mute(bool),
     /// Install the newer version.
     Update,
+    /// Look for the person's face again.
+    ScanFace,
+    /// Put the card away that is learning a face.
+    CancelEnrolling,
 }
 
 impl Action {
@@ -86,6 +92,12 @@ pub struct IslandView {
     settings: Settings,
     /// Off the screen, by choice or for want of anything to show.
     hidden: bool,
+    /// The face unlock, or the card that learns a face, which take the whole
+    /// island while they are up.
+    face: face::Face,
+    enrolling: enrolling::Card,
+    /// Who has it: `true` for the face unlock, `false` for the card.
+    taken: Option<bool>,
     /// Behind someone else's fullscreen window.
     covered: bool,
     reduced_motion: bool,
@@ -172,6 +184,9 @@ impl IslandView {
             settings,
             hidden: !settings.show_island || settings.hide_when_idle,
             reduced_motion,
+            face: face::Face::new(now),
+            enrolling: enrolling::Card::new(now),
+            taken: None,
             covered: false,
             model: Model::default(),
             painter: Painter::new(),
@@ -243,6 +258,70 @@ impl IslandView {
         }
         self.model.set_media(media, now);
         self.sync(now);
+    }
+
+    /// Where the face unlock is. While it is not hidden, nothing else shows.
+    pub fn set_face(&mut self, scan: FaceScan, style: FaceStyle, now: Instant) {
+        self.step(now);
+        let from = self.island_size();
+        self.face
+            .set(scan, style, self.stage, from, self.reduced_motion, now);
+        self.hand_over(now);
+    }
+
+    /// The card that learns a face, or `None` to put it away.
+    pub fn set_enrolling(&mut self, enrolling: Option<Enrolling>, now: Instant) {
+        self.step(now);
+        let from = self.island_size();
+        self.enrolling
+            .set(enrolling, self.stage, from, self.reduced_motion, now);
+        self.hand_over(now);
+    }
+
+    fn island_size(&self) -> (f32, f32) {
+        (self.width.value, self.height.value)
+    }
+
+    /// Takes the island from the rest, or gives it back.
+    fn hand_over(&mut self, now: Instant) {
+        let owner = (self.face.owns() || self.enrolling.owns()).then(|| self.face.owns());
+        let before = std::mem::replace(&mut self.taken, owner);
+        if before.is_some() == owner.is_some() {
+            return;
+        }
+        // Alerts keep their time until they can be seen.
+        self.model.hold(owner.is_some(), now);
+        self.pointer = None;
+        self.pressed = None;
+        if let (Some(face), None) = (before, owner) {
+            let (width, height) = if face {
+                self.face.size()
+            } else {
+                self.enrolling.size()
+            };
+            self.width = Spring::new(width);
+            self.height = Spring::new(height);
+            // What comes back fades in, as on any change.
+            for tween in [
+                &mut self.media_alpha,
+                &mut self.card_alpha,
+                &mut self.alert_alpha,
+                &mut self.note_alpha,
+                &mut self.timer_alpha,
+                &mut self.timer_card_alpha,
+                &mut self.titles_alpha,
+                &mut self.meeting_alpha,
+                &mut self.meeting_card_alpha,
+                &mut self.download_alpha,
+                &mut self.shelf_alpha,
+                &mut self.shelf_card_alpha,
+                &mut self.dot_alpha,
+                &mut self.bubble_alpha,
+            ] {
+                *tween = Tween::new(0.0, now);
+            }
+            self.sync(now);
+        }
     }
 
     pub fn set_power(&mut self, power: Option<PowerState>, now: Instant) {
@@ -430,6 +509,9 @@ impl IslandView {
     /// Files that are dragged onto the island, or that it gave away.
     pub fn files(&mut self, event: FileDrag, now: Instant) {
         self.step(now);
+        if self.taken.is_some() {
+            return;
+        }
         self.pointer = None;
         self.pressed = None;
         match event {
@@ -526,6 +608,8 @@ impl IslandView {
             return;
         }
         self.stage = Stage { notch };
+        self.face.place(self.stage, self.reduced_motion);
+        self.enrolling.place(self.stage, self.reduced_motion);
         self.sync(now);
         // Another display is not something to animate between.
         self.width.snap();
@@ -541,6 +625,12 @@ impl IslandView {
 
     pub fn pointer(&mut self, event: PointerEvent, now: Instant) -> Option<Action> {
         self.step(now);
+        if self.face.owns() {
+            return self.face.pointer(event, now);
+        }
+        if self.enrolling.owns() {
+            return self.enrolling.pointer(event, now);
+        }
         let mut command = None;
         match event {
             PointerEvent::Moved { x, y } => {
@@ -582,6 +672,12 @@ impl IslandView {
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.step(now);
         self.sync(now);
+        if self.face.owns() {
+            return self.face.draw(canvas, now);
+        }
+        if self.enrolling.owns() {
+            return self.enrolling.draw(canvas, self.painter.text(), now);
+        }
         if self.swap.done(now) {
             self.previous = None;
         }
@@ -652,6 +748,21 @@ impl IslandView {
     }
 
     pub fn next_frame(&self, now: Instant) -> NextFrame {
+        if self.taken.is_some() {
+            let own = if self.face.owns() {
+                self.face.next_frame(now)
+            } else {
+                self.enrolling.next_frame(now)
+            };
+            // A countdown behind it still has to end on time.
+            return match (own, self.model.next_deadline(now)) {
+                (NextFrame::Now, _) => NextFrame::Now,
+                (_, Some(end)) if end <= now => NextFrame::Now,
+                (NextFrame::At(at), Some(end)) => NextFrame::At(at.min(end)),
+                (NextFrame::Idle, Some(end)) => NextFrame::At(end),
+                (own, None) => own,
+            };
+        }
         let springs = [
             &self.width,
             &self.height,
@@ -741,6 +852,12 @@ impl IslandView {
     }
 
     pub fn hit_region(&self) -> Rect {
+        if self.face.owns() {
+            return self.face.hit_region();
+        }
+        if self.enrolling.owns() {
+            return self.enrolling.hit_region();
+        }
         if self.hidden {
             return Rect::default();
         }
@@ -792,6 +909,9 @@ impl IslandView {
         ] {
             spring.advance(seconds);
         }
+        self.face.advance(now);
+        self.enrolling.advance(now);
+        self.hand_over(now);
         self.model.tick(now);
     }
 
@@ -2288,5 +2408,250 @@ mod tests {
         let (x, y) = view.bubble().center();
         click(&mut view, x, y, now);
         assert_eq!(view.model.presentation(), Presentation::ShelfCard);
+    }
+
+    fn over_the_pill(view: &mut IslandView, now: Instant) -> Option<Action> {
+        view.pointer(PointerEvent::Moved { x: 210.0, y: 16.0 }, now)
+    }
+
+    fn scan(view: &mut IslandView, scan: FaceScan, now: Instant) {
+        view.set_face(scan, FaceStyle::Full, now);
+    }
+
+    fn learning() -> Enrolling {
+        Enrolling {
+            center: false,
+            directions: [false; 8],
+            toward: None,
+            hint: FaceHint::LookStraight,
+            preview: None,
+        }
+    }
+
+    #[test]
+    fn the_face_unlock_takes_the_island_and_gives_it_back() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_media(Some(track("a")), now);
+        view.start_timer(minutes(5), now);
+        let now = run(&mut view, now, 2000);
+        scan(&mut view, FaceScan::Waiting, now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(view.hit_region().width, 88.0);
+        // Nothing of the music is there to click.
+        assert_eq!(over_the_pill(&mut view, now), Some(Action::ScanFace));
+        view.pointer(PointerEvent::Left, now);
+        scan(&mut view, FaceScan::Scanning, now);
+        let now = run(&mut view, now, 1500);
+        assert_eq!(view.hit_region().width, 168.0);
+        assert_eq!(click(&mut view, 210.0, 137.0, now), None);
+        view.pointer(PointerEvent::Left, now);
+        // Music goes on behind it.
+        view.set_media(Some(track("a")), now);
+        assert!(view.model.playing());
+        scan(&mut view, FaceScan::Hidden, now);
+        let now = run(&mut view, now, 1500);
+        let pill = Stage::default().shape(Stage::default().compact());
+        assert_eq!(
+            view.hit_region().width,
+            pill.width + 8.0 + scene::BUBBLE + 6.0
+        );
+        assert!(view.has_timer() && view.media_alpha.value(now) == 1.0);
+    }
+
+    #[test]
+    fn a_success_plays_out_before_the_island_is_given_back() {
+        let now = Instant::now();
+        let mut view = view(now);
+        scan(&mut view, FaceScan::Scanning, now);
+        let now = run(&mut view, now, 1500);
+        scan(&mut view, FaceScan::Unlocked, now);
+        scan(&mut view, FaceScan::Hidden, now);
+        let now = run(&mut view, now, 1600);
+        assert_eq!(view.hit_region().width, 168.0);
+        run(&mut view, now, 1500);
+        assert_eq!(view.hit_region().width, 66.0);
+    }
+
+    #[test]
+    fn a_scan_asked_for_during_a_success_follows_it() {
+        let now = Instant::now();
+        let mut view = view(now);
+        scan(&mut view, FaceScan::Unlocked, now);
+        let now = run(&mut view, now, 500);
+        scan(&mut view, FaceScan::Scanning, now);
+        let now = run(&mut view, now, 3000);
+        assert_eq!(view.hit_region().width, 168.0);
+        assert_eq!(view.next_frame(now), NextFrame::Now);
+    }
+
+    #[test]
+    fn an_alert_waits_behind_the_face_unlock() {
+        let now = Instant::now();
+        let mut view = view(now);
+        scan(&mut view, FaceScan::Waiting, now);
+        view.set_updated("1.3.0", now);
+        let now = run(&mut view, now, 8000);
+        scan(&mut view, FaceScan::Hidden, now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(
+            view.model.presentation(),
+            Presentation::Alert(Alert::Updated)
+        );
+        run(&mut view, now, 3000);
+        assert_eq!(view.model.presentation(), Presentation::Idle);
+    }
+
+    #[test]
+    fn pointing_asks_for_one_scan() {
+        let now = Instant::now();
+        let mut view = view(now);
+        scan(&mut view, FaceScan::Waiting, now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(over_the_pill(&mut view, now), Some(Action::ScanFace));
+        assert_eq!(over_the_pill(&mut view, now), None);
+        view.pointer(PointerEvent::Left, now);
+        assert_eq!(over_the_pill(&mut view, now), Some(Action::ScanFace));
+        view.pointer(PointerEvent::Left, now);
+        scan(&mut view, FaceScan::Scanning, now);
+        assert_eq!(over_the_pill(&mut view, now), None);
+        view.pointer(PointerEvent::Left, now);
+        // A failure closes by itself, and can be tried again.
+        scan(&mut view, FaceScan::Failed, now);
+        let now = run(&mut view, now, 6000);
+        assert_eq!(view.hit_region().width, 88.0);
+        assert_eq!(over_the_pill(&mut view, now), Some(Action::ScanFace));
+    }
+
+    #[test]
+    fn the_face_unlock_rests_when_nothing_moves() {
+        let now = Instant::now();
+        let mut view = view(now);
+        scan(&mut view, FaceScan::Waiting, now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        scan(&mut view, FaceScan::Scanning, now);
+        let now = run(&mut view, now, 3000);
+        assert_eq!(view.next_frame(now), NextFrame::Now);
+        scan(&mut view, FaceScan::Unlocked, now);
+        let now = run(&mut view, now, 1500);
+        assert!(matches!(view.next_frame(now), NextFrame::At(_)));
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn the_styles_have_their_own_shapes() {
+        let now = Instant::now();
+        let shape = |style, notch: bool| {
+            let mut view = view(now);
+            if notch {
+                view.set_notch(Some(NOTCH), now);
+            }
+            view.set_face(FaceScan::Scanning, style, now);
+            run(&mut view, now, 1500);
+            let region = view.hit_region();
+            (region.width - 8.0, region.height - 8.0)
+        };
+        assert_eq!(shape(FaceStyle::Full, false), (160.0, 160.0));
+        assert_eq!(shape(FaceStyle::Full, true), (220.0, 200.0));
+        assert_eq!(shape(FaceStyle::Minimal, false), (150.0, 40.0));
+        assert_eq!(shape(FaceStyle::Minimal, true), (NOTCH.width + 84.0, 44.0));
+
+        let mut view = view(now);
+        view.set_face(FaceScan::Waiting, FaceStyle::Hidden, now);
+        assert_eq!(view.hit_region(), Rect::default());
+        assert_eq!(over_the_pill(&mut view, now), None);
+        view.set_face(FaceScan::Scanning, FaceStyle::Hidden, now);
+        let mut pixels = vec![0; 420 * 240 * 4];
+        let mut canvas = Canvas {
+            width: 420,
+            height: 240,
+            scale: 1.0,
+            pixels: &mut pixels,
+        };
+        view.draw(&mut canvas, now + Duration::from_secs(1));
+        assert!(pixels.iter().all(|&p| p == 0));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn the_notice_stays_until_it_is_told_otherwise() {
+        for style in [FaceStyle::Full, FaceStyle::Hidden] {
+            let now = Instant::now();
+            let mut view = view(now);
+            view.set_face(FaceScan::Away, style, now);
+            let now = run(&mut view, now, 9000);
+            // The small layout, whatever the style.
+            assert_eq!(view.hit_region().width, MINIMAL_WIDTH + 8.0);
+            assert_eq!(view.next_frame(now), NextFrame::Idle);
+            assert_eq!(over_the_pill(&mut view, now), None);
+            view.pointer(PointerEvent::Left, now);
+            view.set_face(FaceScan::Waiting, style, now);
+            let now = run(&mut view, now, 2000);
+            assert_eq!(view.next_frame(now), NextFrame::Idle);
+            let asked = over_the_pill(&mut view, now);
+            if style == FaceStyle::Hidden {
+                assert_eq!((asked, view.hit_region()), (None, Rect::default()));
+            } else {
+                assert_eq!(asked, Some(Action::ScanFace));
+                view.set_face(FaceScan::Away, style, now);
+                run(&mut view, now, 1500);
+                assert_eq!(view.hit_region().width, MINIMAL_WIDTH + 8.0);
+            }
+        }
+    }
+
+    const MINIMAL_WIDTH: f32 = 150.0;
+
+    #[test]
+    fn reduced_motion_snaps_and_settles() {
+        let now = Instant::now();
+        let mut view = IslandView::new(Settings::default(), true, now);
+        scan(&mut view, FaceScan::Scanning, now);
+        let now = run(&mut view, now, 100);
+        assert_eq!(view.hit_region().width, 168.0);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
+    fn the_enrolling_card_takes_the_island_and_can_be_cancelled() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_media(Some(track("a")), now);
+        view.set_enrolling(Some(learning()), now);
+        let now = run(&mut view, now, 2000);
+        let card = view.hit_region();
+        assert_eq!(card.width, 300.0);
+        assert!(card.y + card.height <= WINDOW_HEIGHT);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        let (x, y) = (card.x + card.width - 32.0, card.y + 32.0);
+        assert_eq!(click(&mut view, x, y, now), Some(Action::CancelEnrolling));
+        assert_eq!(click(&mut view, 210.0, 100.0, now), None);
+        view.set_enrolling(None, now);
+        let now = run(&mut view, now, 1500);
+        assert_eq!(view.hit_region().width, 126.0);
+        assert!(matches!(view.next_frame(now), NextFrame::At(_)));
+    }
+
+    #[test]
+    fn a_finished_card_stays_still_and_offers_no_cancel() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_notch(Some(NOTCH), now);
+        let done = Enrolling {
+            center: true,
+            directions: [true; 8],
+            hint: FaceHint::Done,
+            ..learning()
+        };
+        view.set_enrolling(Some(done), now);
+        let now = run(&mut view, now, 3000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        assert!(housing_is_clear(&mut view, now));
+        let card = view.hit_region();
+        let (x, y) = (card.x + card.width - 32.0, NOTCH.height + 14.0);
+        assert_eq!(click(&mut view, x, y, now), None);
     }
 }

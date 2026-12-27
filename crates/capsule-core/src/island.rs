@@ -123,6 +123,12 @@ pub struct Placement {
     pub display: Display,
     /// Whether to look for fullscreen apps and call [`Island::set_covered`].
     pub watch_fullscreen: bool,
+    /// Whether to be visible on the lock screen too, where the system lets a
+    /// window do that.
+    pub above_lock_screen: bool,
+    /// Whether to light the edges of the screen, where the system lets a window
+    /// do that on the lock screen.
+    pub edge_light: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

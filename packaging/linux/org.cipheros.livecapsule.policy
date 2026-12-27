@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!--
+  SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+  © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+  Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+  Install to /usr/share/polkit-1/actions/.
+-->
+<policyconfig>
+  <vendor>LiveCapsule</vendor>
+  <vendor_url>https://github.com/techyminati/LiveCapsule</vendor_url>
+  <action id="org.cipheros.livecapsule.face-unlock">
+    <description>Turn on face unlock</description>
+    <message>Authentication is required to use face unlock</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

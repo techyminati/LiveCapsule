@@ -8,6 +8,7 @@
 //! Coordinates are logical pixels. `ts` maps them to the canvas and already
 //! includes the display scale.
 
+pub mod animation;
 pub mod artwork;
 pub mod glyph;
 pub mod picture;

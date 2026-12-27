@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: LicenseRef-CipherOS-2.0
+# © 2019 – 2026 The CipherOS Project. All Rights Reserved.
+# Licensed under the CipherOS License 2.0. See the LICENSE file.
+
+[package]
+name = "capsule-face"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+capsule-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize = "1"
+tract-onnx = "0.23"
+tract-tflite = "0.23"
+prost = "0.14"
+half = "2"
+
+# What the Linux backend seals with is also tested on other hosts.
+[dev-dependencies]
+image.workspace = true
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+getrandom = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+getrandom = "0.4"
+# Only for MJPEG, which many webcams need for their larger pictures.
+image = { workspace = true }
+libc = "0.2"
+# The space bar on an X11 lock screen.
+x11rb = { version = "0.14", features = ["xinput"] }
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Devices_Enumeration",
+  "Devices_Geolocation",
+  "Foundation",
+  "Security_Authorization_AppCapabilityAccess",
+  "Security_Credentials_UI",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_WiFi",
+  "Win32_Security",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+block2 = "0.6"
+dispatch2 = "0.3"
+getrandom = "0.4"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "libc",
+  "NSAlert",
+  "NSApplication",
+  "NSButton",
+  "NSControl",
+  "NSHapticFeedback",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSSecureTextField",
+  "NSTextField",
+  "NSView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "dispatch2",
+  "objc2-core-media",
+  "objc2-core-video",
+  "AVCaptureDevice",
+  "AVCaptureInput",
+  "AVCaptureOutput",
+  "AVCaptureOutputBase",
+  "AVCaptureSession",
+  "AVCaptureSessionPreset",
+  "AVCaptureVideoDataOutput",
+  "AVMediaFormat",
+] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+# Trusted places: the Wi-Fi name and the location, asked on the main thread.
+objc2-core-location = { version = "0.3", default-features = false, features = [
+  "std",
+  "CLLocation",
+  "CLLocationManager",
+  "CLLocationManagerDelegate",
+] }
+objc2-core-wlan = { version = "0.3", default-features = false, features = [
+  "std",
+  "CoreWLANTypes",
+  "CWInterface",
+  "CWWiFiClient",
+] }
+objc2-foundation = "0.3"
+objc2-local-authentication = "0.3"
+objc2-security = "0.3"

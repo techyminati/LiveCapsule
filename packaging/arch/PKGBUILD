@@ -17,10 +17,12 @@ depends=('glibc')
 makedepends=('cargo')
 optdepends=('curl: album art, calendar links, and the update check'
             'upower: battery status'
-            'libpulse: volume, output device, and microphone status'
-            'pipewire: camera status for apps that use PipeWire'
+            'libpulse: volume, output device, microphone status, and the unlock sound (paplay)'
+            'pipewire: camera status for apps that use PipeWire, and the unlock sound (pw-play)'
             'xdg-utils: opening links'
-            'polkit: installing updates from the app')
+            'polkit: installing updates from the app, and the face unlock'
+            'zenity: the questions of the face unlock'
+            'kdialog: the same, on KDE')
 options=('!lto')
 source=()
 
@@ -35,6 +37,8 @@ package() {
     install -Dm755 "$_repo/target/release/livecapsule" "$pkgdir/usr/bin/livecapsule"
     install -Dm644 "$_repo/packaging/linux/livecapsule.desktop" \
         "$pkgdir/usr/share/applications/livecapsule.desktop"
+    install -Dm644 "$_repo/packaging/linux/org.cipheros.livecapsule.policy" \
+        "$pkgdir/usr/share/polkit-1/actions/org.cipheros.livecapsule.policy"
     install -Dm644 "$_repo/assets/icon.png" \
         "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/livecapsule.png"
     install -Dm644 "$_repo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

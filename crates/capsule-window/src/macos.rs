@@ -9,6 +9,8 @@
 //! which need no permission, unlike window titles.
 
 mod drag;
+mod edge_light;
+mod lock_screen;
 
 use block2::RcBlock;
 use capsule_core::{
@@ -31,8 +33,9 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
-    CGImageAlphaInfo, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider,
+    CGDisplayIsAsleep, CGImage, CGImageAlphaInfo, CGMainDisplayID, CGShieldingWindowLevel,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSData, NSDictionary, NSKeyValueObservingOptions, NSNotification,
@@ -47,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
@@ -311,6 +314,8 @@ pub fn run(build: BuildIsland) -> Result<(), String> {
     }
     let host = HOST.with(|cell| cell.borrow_mut().take());
     if let Some(mut host) = host {
+        host.leave_lock_screen();
+        host.lock_screen = LockScreen::default();
         host.pace(Pace::Idle);
         host.cancel_recheck();
         if let Some(link) = host.link.take() {
@@ -354,6 +359,10 @@ fn observe_displays() -> Vec<Observer> {
     let moved: fn(&mut Host) = |host| {
         host.reposition();
         host.space_changed();
+        // In case a lock or unlock went unheard during a sleep.
+        if host.lock_screen.watching.is_some() {
+            host.lock_changed();
+        }
     };
     // SAFETY: AppKit's notification name constants are always initialized.
     let (screens, woke, space, activated) = unsafe {
@@ -409,6 +418,33 @@ enum Outgoing {
     Running,
 }
 
+/// Seconds between looks at the pointer on the lock screen, where no mouse
+/// events arrive from elsewhere.
+const LOCK_TICK: f64 = 1.0 / 30.0;
+/// Ticks between asking whether the screen is still locked.
+const LOCK_CHECK: u32 = 6;
+/// The system reports a lock or unlock a moment after announcing it.
+const LOCK_SETTLE: Duration = Duration::from_secs(3);
+
+/// What it takes to be on the lock screen, all idle unless asked for.
+#[derive(Default)]
+struct LockScreen {
+    watching: Option<lock_screen::Watching>,
+    /// The window is in the space above the lock screen.
+    shown: bool,
+    timer: Option<Retained<NSTimer>>,
+    settled: Option<Instant>,
+    ticks: u32,
+}
+
+impl Drop for LockScreen {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.invalidate();
+        }
+    }
+}
+
 struct Host {
     mtm: MainThreadMarker,
     island: Box<dyn Island>,
@@ -439,6 +475,9 @@ struct Host {
     /// What the island was last told by `set_covered`.
     covered: bool,
     recheck: Option<Retained<NSTimer>>,
+    lock_screen: LockScreen,
+    /// Made when it is first needed.
+    edge_light: Option<edge_light::EdgeLight>,
 }
 
 impl Host {
@@ -538,6 +577,8 @@ impl Host {
             ground: Ground::default(),
             covered: false,
             recheck: None,
+            lock_screen: LockScreen::default(),
+            edge_light: None,
         })
     }
 
@@ -625,6 +666,114 @@ impl Host {
         if old.watch_fullscreen != placement.watch_fullscreen {
             self.check_cover();
         }
+        if old.above_lock_screen != placement.above_lock_screen {
+            self.lock_screen.watching =
+                placement.above_lock_screen.then(lock_screen::Watching::new);
+            // Later, so that the window is on screen first.
+            later(Host::lock_changed);
+        }
+        if old.edge_light != placement.edge_light {
+            self.light_edges(placement.edge_light);
+        }
+    }
+
+    /// Lights the edges of the screen that the island is on.
+    fn light_edges(&mut self, on: bool) {
+        if !on {
+            if let Some(light) = &mut self.edge_light {
+                light.dim();
+            }
+            return;
+        }
+        let screens = NSScreen::screens(self.mtm);
+        let ours = screens.iter().find(|s| s.frame() == self.screen_frame);
+        if let Some(screen) = ours.or_else(|| screens.firstObject()) {
+            self.edge_light
+                .get_or_insert_with(|| edge_light::EdgeLight::new(self.mtm))
+                .light(&screen);
+        }
+    }
+
+    fn edge_light_faded(&mut self) {
+        if let Some(light) = &mut self.edge_light {
+            light.faded();
+        }
+    }
+
+    /// Follows the lock screen for a while, or for as long as it is up.
+    fn lock_changed(&mut self) {
+        self.lock_screen.settled = Some(Instant::now() + LOCK_SETTLE);
+        if self.lock_screen.timer.is_none() {
+            let block = RcBlock::new(|_: NonNull<NSTimer>| with_host(Host::lock_tick));
+            // SAFETY: the block captures nothing, and the timer runs on this
+            // thread.
+            self.lock_screen.timer = Some(unsafe {
+                let timer = NSTimer::timerWithTimeInterval_repeats_block(LOCK_TICK, true, &block);
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+                timer
+            });
+        }
+        self.sync_lock_screen();
+    }
+
+    fn lock_tick(&mut self) {
+        self.lock_screen.ticks = self.lock_screen.ticks.wrapping_add(1);
+        if self.lock_screen.ticks.is_multiple_of(LOCK_CHECK) {
+            self.sync_lock_screen();
+        }
+        if self.lock_screen.shown {
+            if !CGDisplayIsAsleep(CGMainDisplayID()) {
+                self.update();
+            }
+        } else if self
+            .lock_screen
+            .settled
+            .is_none_or(|at| Instant::now() >= at)
+        {
+            if let Some(timer) = self.lock_screen.timer.take() {
+                timer.invalidate();
+            }
+        }
+    }
+
+    /// Above the lock screen exactly while asked to be and really locked.
+    fn sync_lock_screen(&mut self) {
+        let wanted = self.placement.above_lock_screen && lock_screen::screen_locked();
+        if !wanted {
+            self.leave_lock_screen();
+            return;
+        }
+        if self.lock_screen.shown {
+            return;
+        }
+        let Some(space) = lock_screen::Space::get() else {
+            return;
+        };
+        self.panel.setLevel(CGShieldingWindowLevel() as isize + 1);
+        space.add(self.panel.windowNumber());
+        self.panel.orderFrontRegardless();
+        self.lock_screen.shown = true;
+        // The display link may rest behind the lock screen.
+        self.pace(Pace::Idle);
+        self.check_cover();
+        self.frame();
+    }
+
+    fn leave_lock_screen(&mut self) {
+        if !self.lock_screen.shown {
+            return;
+        }
+        self.lock_screen.shown = false;
+        if let Some(space) = lock_screen::Space::get() {
+            space.remove(self.panel.windowNumber());
+        }
+        self.panel.setLevel(NSStatusWindowLevel);
+        // Ordering it in again puts it back into the ordinary spaces.
+        self.panel.orderOut(None);
+        self.panel.orderFrontRegardless();
+        self.pace(Pace::Idle);
+        self.check_cover();
+        self.update();
     }
 
     /// Looks again now, and once more when a space transition has finished.
@@ -662,7 +811,9 @@ impl Host {
         if self.screen_frame.size.width <= 0.0 {
             return;
         }
+        // On the lock screen nothing is in the way.
         let covered = self.placement.watch_fullscreen
+            && !self.lock_screen.shown
             && is_covered(&windows(), &self.ground, &apps(self.mtm));
         if covered != self.covered {
             self.covered = covered;
@@ -683,6 +834,12 @@ impl Host {
         self.exiting = true;
         self.pace(Pace::Idle);
         let app = NSApplication::sharedApplication(self.mtm);
+        // With a dialog open, `stop` would end the dialog's loop instead.
+        if app.modalWindow().is_some() {
+            app.abortModal();
+            later(Host::exit);
+            return;
+        }
         app.stop(None);
         // `stop` takes effect only after an event, so post an empty one.
         let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
@@ -734,7 +891,8 @@ impl Host {
     }
 
     fn animate(&mut self) {
-        match (&self.pace, &self.link) {
+        let link = self.link.as_ref().filter(|_| !self.lock_screen.shown);
+        match (&self.pace, link) {
             (Pace::Link | Pace::Ticking(_), _) => {}
             (_, Some(link)) => {
                 link.setPaused(false);

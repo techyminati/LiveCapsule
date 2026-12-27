@@ -257,6 +257,8 @@ pub struct Model {
     pub timer: Option<Timer>,
     pub focus: Option<FocusPlan>,
     alert: Option<(Alert, Instant)>,
+    /// Since when the island has been someone else's, so that alerts wait.
+    held: Option<Instant>,
     not_playing_until: Option<Instant>,
     leave_at: Option<Instant>,
     power: Option<PowerState>,
@@ -396,7 +398,7 @@ impl Model {
                 self.raise(alert, now, TIMER_DONE);
             }
         }
-        if self.alert.is_some_and(|(_, t)| now >= t) {
+        if self.held.is_none() && self.alert.is_some_and(|(_, t)| now >= t) {
             self.alert = None;
         }
         self.follow_meeting(now);
@@ -416,13 +418,27 @@ impl Model {
         self.leave_at = None;
     }
 
+    /// While held, an alert neither shows nor runs out. When released it has
+    /// as long left as it had.
+    pub fn hold(&mut self, held: bool, now: Instant) {
+        if held {
+            self.held.get_or_insert(now);
+            // A card left open would still be open on a locked screen.
+            self.close();
+        } else if let Some(since) = self.held.take() {
+            if let Some((_, until)) = self.alert.as_mut() {
+                *until = now + until.saturating_duration_since(since);
+            }
+        }
+    }
+
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         [
             self.meeting_deadline(now),
             self.titles_until,
             self.timer.and_then(|t| self.timer_end(t)),
             self.gap_until,
-            self.alert.map(|(_, t)| t),
+            self.alert.filter(|_| self.held.is_none()).map(|(_, t)| t),
             self.not_playing_until,
             self.leave_at.filter(|_| self.scrub.is_none()),
         ]
@@ -904,7 +920,8 @@ impl Model {
 
     fn raise(&mut self, alert: Alert, now: Instant, length: Duration) {
         if self.alert.is_none_or(|(a, _)| alert.rank() >= a.rank()) {
-            self.alert = Some((alert, now + length));
+            // Raised while held, its whole length is still to come.
+            self.alert = Some((alert, self.held.unwrap_or(now) + length));
         }
     }
 

@@ -51,6 +51,35 @@ If two things are going on at once, the second one gets its own little circle ne
 On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
 it floats just under the top edge of the screen.
 
+## Face unlock
+
+Look at your laptop and it unlocks. It works with the webcam you already have, and it's off until you turn it on.
+
+To set it up, choose Use Face Unlock in the tray menu, under Face Unlock. It walks you through the rest: confirm
+it's you, look at the camera and turn your head slowly until the ring is full, then allow what your system asks for.
+After that, lock the screen and look at it.
+
+| | Lock screen | What it asks for |
+| --- | --- | --- |
+| Mac | The pill opens on the lock screen, scans, and types your password for you | Camera, Accessibility, your login password |
+| Windows | A small sign-in part hands your password to Windows. The animation plays once you're in | Camera, an administrator once, your login password |
+| Linux | It tells your desktop to unlock. Works on GNOME, KDE Plasma, Cinnamon, Xfce and MATE | The camera and your password once |
+
+In the same menu you can add more faces, pick the camera, choose when it scans and how picky it is, and switch the
+animation, sound and haptics. If it's dark, it can light up the edges of your screen so the camera sees you (on a Mac).
+You can also have it work only on Wi-Fi networks and at places you trust.
+
+A few honest words about it:
+
+- **It's a convenience, not a stronger lock.** A webcam sees a flat picture. LiveCapsule looks for signs of a photo or a
+  screen and turns those away, but someone determined, or someone who looks a lot like you, may get past it. If that
+  worries you, set Spoof Check to Heavy, or leave it off.
+- Your face never leaves your computer. No pictures are saved, only a list of numbers made from them, and that is
+  encrypted. So is your password. On Linux no password is saved at all.
+- Each time LiveCapsule starts, you confirm once that it's you, with Touch ID, Windows Hello or your password.
+- Your password, PIN and fingerprint keep working as before. After a restart of the computer you always need those first.
+- With face unlock on, updates don't install by themselves. You get the reminder and decide.
+
 ## Options
 
 They're all in the tray menu, under Options.
@@ -146,6 +175,8 @@ that make sense to people. To see it first, run `scripts/changelog.sh v1.2.0` on
   and updates, UPower for the battery, and `pactl` for volume and the mic.
 - The app only goes online for album covers, your calendar links and the update check. You can turn the last
   two off under Options.
+- Before you delete LiveCapsule from a Windows laptop, choose Reset Face Unlock. That takes its part out of the
+  lock screen again.
 - Windows and Linux browsers don't say how big a download is, so there you see how much has arrived
   and not a percentage.
 - With Hide When Idle on, there's no pill to drop files on while nothing is going on. Use Open Shelf in the tray menu.

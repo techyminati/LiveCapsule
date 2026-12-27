@@ -33,6 +33,14 @@
 	<string>LiveCapsule shows your next meeting in the island. Nothing leaves your Mac.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>LiveCapsule shows your next meeting in the island. Nothing leaves your Mac.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>LiveCapsule uses the camera to unlock your Mac with your face. No picture is saved or leaves your Mac.</string>
+	<key>NSCameraUseContinuityCameraDeviceType</key>
+	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>LiveCapsule checks whether this Mac is at a place you trust before it unlocks.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>LiveCapsule checks whether this Mac is at a place you trust before it unlocks.</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>

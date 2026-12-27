@@ -33,6 +33,13 @@ pub enum Glyph {
     ArrowDown,
     /// 16 x 16, a check mark in a filled circle
     Check,
+    /// 13 x 16, a padlock whose shackle has risen by `open` (0 to 1)
+    Lock { open: f32 },
+    /// 22 x 11, the app's own mark: a pill with its waveform
+    Pill,
+    /// 14 x 14, an arrow for a location, struck through as far as `crossed`
+    /// (0 to 1)
+    Location { crossed: f32 },
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -115,6 +122,18 @@ pub fn draw(
             stroke(canvas, pb, 1.9, Color::BLACK, ts);
             return;
         }
+        Glyph::Lock { open } => {
+            padlock(canvas, open, color, ts);
+            return;
+        }
+        Glyph::Pill => {
+            pill(canvas, color, ts);
+            return;
+        }
+        Glyph::Location { crossed } => {
+            location(canvas, crossed, color, ts);
+            return;
+        }
     }
     if let Some(path) = pb.finish() {
         shape::fill(canvas, &path, color, ts);
@@ -124,6 +143,61 @@ pub fn draw(
 /// An isosceles triangle from the vertical side at `base` to the point at
 /// `tip`, `half` tall on each side of the axis, with rounded corners. A
 /// mirrored triangle keeps the same winding, so overlapping ones merge.
+fn padlock(canvas: &mut PixmapMut, open: f32, color: Color, ts: Transform) {
+    let body = Rect::new(-6.25, -1.0, 12.5, 9.0);
+    if let Some(path) = shape::continuous_rect(body, 2.2) {
+        shape::fill(canvas, &path, color, ts);
+    }
+    // Closed, both legs reach into the body. Open, the right one is lifted out.
+    let rise = 2.6 * open.clamp(0.0, 1.0);
+    let top = -4.6 - rise;
+    let mut pb = PathBuilder::new();
+    pb.move_to(-3.8, 0.0);
+    pb.line_to(-3.8, top);
+    pb.cubic_to(-3.8, top - 4.8, 3.8, top - 4.8, 3.8, top);
+    pb.line_to(3.8, -1.0 - 1.9 * rise);
+    stroke(canvas, pb, 1.8, color, ts);
+}
+
+fn pill(canvas: &mut PixmapMut, color: Color, ts: Transform) {
+    let body = Rect::new(-11.0, -5.5, 22.0, 11.0);
+    if let Some(path) = shape::continuous_rect(body, 5.5) {
+        shape::fill(canvas, &path, color, ts);
+    }
+    let mut bars = PathBuilder::new();
+    for (i, half) in [0.6, 1.6, 2.6, 1.6, 0.6].into_iter().enumerate() {
+        let x = 0.3 + 1.8 * i as f32;
+        bars.move_to(x, -half);
+        bars.line_to(x, half);
+    }
+    stroke(canvas, bars, 1.0, Color::BLACK, ts);
+}
+
+fn location(canvas: &mut PixmapMut, crossed: f32, color: Color, ts: Transform) {
+    let mut arrow = PathBuilder::new();
+    arrow.move_to(6.4, -6.4);
+    arrow.line_to(-6.4, -0.8);
+    arrow.line_to(0.2, -0.2);
+    arrow.line_to(0.8, 6.4);
+    arrow.close();
+    if let Some(path) = arrow.clone().finish() {
+        shape::fill(canvas, &path, color, ts);
+    }
+    // Takes the sharpness off the corners.
+    stroke(canvas, arrow, 1.2, color, ts);
+    let drawn = crossed.clamp(0.0, 1.0);
+    if drawn <= 0.0 {
+        return;
+    }
+    let end = -6.4 + 13.0 * drawn;
+    for (width, color) in [(4.2, Color::BLACK), (1.7, color)] {
+        let mut slash = PathBuilder::new();
+        slash.move_to(-6.4, -6.4);
+        slash.line_to(end, end);
+        stroke(canvas, slash, width, color, ts);
+    }
+}
+
 fn triangle(pb: &mut PathBuilder, base: f32, tip: f32, half: f32, round: f32) {
     let mut v = [(base, -half), (tip, 0.0), (base, half)];
     if tip < base {

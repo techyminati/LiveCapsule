@@ -12,6 +12,7 @@ description = "A dynamic island for laptops that never had one"
 
 [dependencies]
 capsule-core.workspace = true
+capsule-face.workspace = true
 capsule-platform.workspace = true
 capsule-shell.workspace = true
 capsule-ui.workspace = true

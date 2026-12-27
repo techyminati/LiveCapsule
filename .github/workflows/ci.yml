@@ -114,6 +114,31 @@ jobs:
             fi
           done
 
+      # The lock screen loads it on machines that may lack the Visual C++
+      # runtime, so that is linked in.
+      - name: Build the Windows sign-in provider
+        if: matrix.kind == 'windows'
+        env:
+          TARGET: ${{ matrix.targets }}
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p capsule-signin --target "$TARGET"
+          if grep -qai vcruntime "target/$TARGET/release/capsule_signin.dll"; then
+            echo "::error::capsule_signin.dll needs the Visual C++ runtime"
+            exit 1
+          fi
+
+      # Loads the DLL as LogonUI would, registering nothing. The ARM64 one is
+      # cross-compiled and cannot run here.
+      - name: Test the Windows sign-in provider
+        if: matrix.id == 'windows-x64'
+        env:
+          TARGET: ${{ matrix.targets }}
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          export CAPSULE_SIGNIN_DLL="$(pwd -W)/target/$TARGET/release/capsule_signin.dll"
+          cargo test --release --locked -p capsule-signin --target "$TARGET" -- --ignored
+
       - name: Package Linux tarball and deb
         if: matrix.kind == 'linux'
         env:
@@ -127,7 +152,8 @@ jobs:
           mkdir -p dist "$stage"
           install -m 755 "target/$TARGET/release/livecapsule" "$stage/livecapsule"
           install -m 644 LICENSE README.md assets/Inter-OFL.txt assets/icon.png \
-            packaging/linux/livecapsule.desktop "$stage/"
+            packaging/linux/livecapsule.desktop \
+            packaging/linux/org.cipheros.livecapsule.policy "$stage/"
           tar -czf "dist/$stage.tar.gz" "$stage"
           scripts/bundle-deb.sh "target/$TARGET/release/livecapsule" "$DEB_ARCH" "$VERSION" dist
 
@@ -149,6 +175,8 @@ jobs:
             exit 1
           fi
           install -m 644 LICENSE README.md assets/Inter-OFL.txt "$stage/"
+          # Copied to Program Files when the face unlock is set up.
+          install -m 644 "target/$TARGET/release/capsule_signin.dll" "$stage/"
           # The app unpacks its updates with the same program.
           tar=/c/Windows/System32/tar.exe
           "$tar" -a -c -f "dist/$stage.zip" "$stage"

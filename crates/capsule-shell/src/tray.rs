@@ -7,10 +7,12 @@
 //! The menu layout and the state rules live here as plain data so both
 //! backends and the tests share them. The icon is drawn in code.
 
-use capsule_core::{Display, Settings};
+use capsule_core::{
+    Display, FaceDarkness, FaceDistance, FaceLiveness, FaceMatch, FaceSettings, FaceStyle, Settings,
+};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
     PlayPause,
     Next,
@@ -39,6 +41,7 @@ pub enum TrayAction {
     /// To the newer version.
     Update,
     ToggleOpenAtLogin,
+    Face(FaceAction),
     Quit,
 }
 
@@ -49,7 +52,60 @@ pub enum Focus {
     Long,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Items of the Face Unlock submenu. Settings are changed by the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FaceAction {
+    /// Turns the face unlock on or off.
+    Toggle,
+    AddFace,
+    RemoveAllFaces,
+    /// Uses the face to unlock, or stops using it.
+    UseFace(u64),
+    /// Replaces what was learned of it.
+    LearnFace(u64),
+    RenameFace(u64),
+    RemoveFace(u64),
+    /// Deletes everything the face unlock keeps, and what it installed.
+    Reset,
+    SetPassword,
+    /// Asks the person to prove who they are, to open the vault.
+    UnlockVault,
+    SetUp,
+    OnWake,
+    OnLock,
+    /// On macOS, and on Linux under X11.
+    OnSpace,
+    Matching(FaceMatch),
+    Liveness(FaceLiveness),
+    Distance(FaceDistance),
+    Style(FaceStyle),
+    /// Seconds a scan looks for a face.
+    Seconds(u8),
+    RetryOnce,
+    RetryOnHover,
+    EdgeLight,
+    /// Only on macOS, where the edge light can show.
+    Darkness(FaceDarkness),
+    Sound,
+    /// Only on macOS.
+    Haptics,
+    /// Days before the person must prove who they are again. 0 for never.
+    IdleDays(u8),
+    /// The camera by id, or `None` for automatic.
+    Camera(Option<String>),
+    /// Only unlock when the place is trusted.
+    PlacesOnly,
+    /// Trusts the network the computer is on.
+    TrustNetwork,
+    /// Trusts the place the computer is at.
+    TrustLocation,
+    ForgetNetwork(String),
+    ForgetLocation(String),
+    /// Only on macOS, which can say so on the lock screen.
+    PlacesNotice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrayState {
     pub has_media: bool,
     pub playing: bool,
@@ -67,90 +123,427 @@ pub struct TrayState {
     pub can_join: bool,
     /// A newer version is there, and not on its way yet.
     pub has_update: bool,
+    pub face: FaceState,
+}
+
+/// What the face unlock can do right now, from the system and the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FaceState {
+    /// The camera and the system can run a scan.
+    pub supported: bool,
+    /// The learned faces, in the order they were learned.
+    pub faces: Vec<FaceEntry>,
+    /// The vault is open, so its secrets are available.
+    pub vault_open: bool,
+    /// Setup has steps left.
+    pub needs_setup: bool,
+    /// What keeps the face unlock from working, in a few words.
+    pub note: Option<String>,
+    /// The learned faces cannot be read, so all that is left is to remove them.
+    pub damaged: bool,
+    /// The cameras the system can see.
+    pub cameras: Vec<CameraEntry>,
+    /// The chosen camera by id, or `None` for automatic.
+    pub camera: Option<String>,
+    pub places: PlacesState,
+}
+
+impl FaceState {
+    /// How many faces are learned.
+    pub fn enrolled(&self) -> usize {
+        self.faces.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceEntry {
+    pub id: u64,
+    pub name: String,
+    /// The face is the one used to unlock.
+    pub enabled: bool,
+    /// The face was learned by an older version and has to be learned again.
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CameraEntry {
+    pub id: String,
+    pub name: String,
+}
+
+/// Where the face unlock is allowed to work.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlacesState {
+    /// Unlocks only at a trusted place.
+    pub on: bool,
+    /// The network the computer is on now, if it is known.
+    pub network: Option<String>,
+    pub networks: Vec<String>,
+    pub locations: Vec<String>,
+    /// The lock screen says that the face unlock is waiting for a trusted place.
+    pub notice: bool,
 }
 
 /// One line of a menu, top to bottom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
-    Item(TrayAction, &'static str),
-    Submenu(&'static str, &'static [Entry]),
-    /// The app's name and version, which cannot be clicked.
-    Version,
+    Item(TrayAction, String),
+    Submenu(String, Vec<Entry>),
+    /// Text that cannot be clicked, such as the version or a note.
+    Text(String),
     Separator,
 }
 
 const VERSION: &str = concat!("LiveCapsule ", env!("CARGO_PKG_VERSION"));
 
-const ENTRIES: &[Entry] = &[
-    Entry::Item(TrayAction::PlayPause, "Play or Pause"),
-    Entry::Item(TrayAction::Next, "Next Track"),
-    Entry::Item(TrayAction::Previous, "Previous Track"),
-    Entry::Separator,
-    Entry::Submenu("Start Timer", TIMERS),
-    Entry::Submenu("Start Focus", FOCUS),
-    Entry::Item(TrayAction::SkipPhase, "Skip Round or Break"),
-    Entry::Item(TrayAction::CancelTimer, "Cancel Timer"),
-    Entry::Separator,
-    Entry::Item(TrayAction::OpenShelf, "Open Shelf"),
-    Entry::Item(TrayAction::ClearShelf, "Clear Shelf"),
-    Entry::Item(TrayAction::ToggleMicrophone, "Mute Microphone"),
-    Entry::Item(TrayAction::JoinMeeting, "Join Meeting"),
-    Entry::Separator,
-    Entry::Item(TrayAction::ToggleIsland, "Show Island"),
-    Entry::Submenu("Show On", DISPLAYS),
-    Entry::Submenu("Options", OPTIONS),
-    Entry::Separator,
-    Entry::Version,
-    Entry::Item(TrayAction::Update, "Update Now"),
-    Entry::Item(TrayAction::Quit, "Quit LiveCapsule"),
-];
+/// Names from people and devices are cut to this many characters in titles.
+const TITLE_CHARS: usize = 40;
 
-const TIMERS: &[Entry] = &[
-    Entry::Item(TrayAction::StartTimer(1), "1 Minute"),
-    Entry::Item(TrayAction::StartTimer(3), "3 Minutes"),
-    Entry::Item(TrayAction::StartTimer(5), "5 Minutes"),
-    Entry::Item(TrayAction::StartTimer(10), "10 Minutes"),
-    Entry::Item(TrayAction::StartTimer(15), "15 Minutes"),
-    Entry::Item(TrayAction::StartTimer(25), "25 Minutes"),
-    Entry::Item(TrayAction::StartTimer(45), "45 Minutes"),
-    Entry::Item(TrayAction::StartTimer(60), "1 Hour"),
-];
+/// The whole menu for this state.
+fn entries(state: &TrayState) -> Vec<Entry> {
+    vec![
+        entry(TrayAction::PlayPause, "Play or Pause"),
+        entry(TrayAction::Next, "Next Track"),
+        entry(TrayAction::Previous, "Previous Track"),
+        Entry::Separator,
+        submenu("Start Timer", timers()),
+        submenu("Start Focus", focus()),
+        entry(TrayAction::SkipPhase, "Skip Round or Break"),
+        entry(TrayAction::CancelTimer, "Cancel Timer"),
+        Entry::Separator,
+        entry(TrayAction::OpenShelf, "Open Shelf"),
+        entry(TrayAction::ClearShelf, "Clear Shelf"),
+        entry(TrayAction::ToggleMicrophone, "Mute Microphone"),
+        entry(TrayAction::JoinMeeting, "Join Meeting"),
+        Entry::Separator,
+        entry(TrayAction::ToggleIsland, "Show Island"),
+        submenu("Show On", displays()),
+        submenu("Options", options()),
+        submenu("Face Unlock", face_entries(state)),
+        Entry::Separator,
+        Entry::Text(VERSION.into()),
+        entry(TrayAction::Update, "Update Now"),
+        entry(TrayAction::Quit, "Quit LiveCapsule"),
+    ]
+}
 
-const FOCUS: &[Entry] = &[
-    Entry::Item(TrayAction::StartFocus(Focus::Short), "4 \u{d7} 25 Minutes"),
-    Entry::Item(TrayAction::StartFocus(Focus::Long), "2 \u{d7} 50 Minutes"),
-];
+fn entry(action: TrayAction, label: &str) -> Entry {
+    Entry::Item(action, label.into())
+}
 
-const DISPLAYS: &[Entry] = &[
-    Entry::Item(TrayAction::ShowOn(Display::Main), "Main Display"),
-    Entry::Item(TrayAction::ShowOn(Display::Pointer), "Display with Pointer"),
-];
+fn submenu(label: &str, inside: Vec<Entry>) -> Entry {
+    Entry::Submenu(label.into(), inside)
+}
 
-const OPTIONS: &[Entry] = &[
-    Entry::Item(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
-    Entry::Item(TrayAction::ToggleHideInFullscreen, "Hide in Fullscreen"),
-    Entry::Item(TrayAction::ToggleSongTitles, "Show Song Titles"),
-    Entry::Item(TrayAction::ToggleLens, "Show Camera Lens"),
-    Entry::Separator,
-    Entry::Item(TrayAction::ToggleDownloads, "Show Downloads"),
-    Entry::Item(TrayAction::ToggleMeetings, "Show Meetings"),
-    #[cfg(not(target_os = "macos"))]
-    Entry::Item(TrayAction::SetCalendarLink, "Set Calendar Link\u{2026}"),
-    Entry::Separator,
-    Entry::Item(TrayAction::ToggleUpdates, "Check for Updates"),
-    Entry::Item(TrayAction::ToggleAutoUpdate, "Update Automatically"),
-    Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
-];
+fn face_entry(action: FaceAction, label: &str) -> Entry {
+    entry(TrayAction::Face(action), label)
+}
+
+fn timers() -> Vec<Entry> {
+    [
+        (1, "1 Minute"),
+        (3, "3 Minutes"),
+        (5, "5 Minutes"),
+        (10, "10 Minutes"),
+        (15, "15 Minutes"),
+        (25, "25 Minutes"),
+        (45, "45 Minutes"),
+        (60, "1 Hour"),
+    ]
+    .into_iter()
+    .map(|(minutes, label)| entry(TrayAction::StartTimer(minutes), label))
+    .collect()
+}
+
+fn focus() -> Vec<Entry> {
+    vec![
+        entry(TrayAction::StartFocus(Focus::Short), "4 \u{d7} 25 Minutes"),
+        entry(TrayAction::StartFocus(Focus::Long), "2 \u{d7} 50 Minutes"),
+    ]
+}
+
+fn displays() -> Vec<Entry> {
+    vec![
+        entry(TrayAction::ShowOn(Display::Main), "Main Display"),
+        entry(TrayAction::ShowOn(Display::Pointer), "Display with Pointer"),
+    ]
+}
+
+fn options() -> Vec<Entry> {
+    let mut entries = vec![
+        entry(TrayAction::ToggleHideWhenIdle, "Hide When Idle"),
+        entry(TrayAction::ToggleHideInFullscreen, "Hide in Fullscreen"),
+        entry(TrayAction::ToggleSongTitles, "Show Song Titles"),
+        entry(TrayAction::ToggleLens, "Show Camera Lens"),
+        Entry::Separator,
+        entry(TrayAction::ToggleDownloads, "Show Downloads"),
+        entry(TrayAction::ToggleMeetings, "Show Meetings"),
+    ];
+    if cfg!(not(target_os = "macos")) {
+        entries.push(entry(
+            TrayAction::SetCalendarLink,
+            "Set Calendar Link\u{2026}",
+        ));
+    }
+    entries.extend([
+        Entry::Separator,
+        entry(TrayAction::ToggleUpdates, "Check for Updates"),
+        entry(TrayAction::ToggleAutoUpdate, "Update Automatically"),
+        entry(TrayAction::ToggleOpenAtLogin, "Open at Login"),
+    ]);
+    entries
+}
+
+fn face_entries(state: &TrayState) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    if let Some(note) = &state.face.note {
+        entries.push(Entry::Text(note.clone()));
+    }
+    entries.push(face_entry(FaceAction::Toggle, "Use Face Unlock"));
+    entries.push(submenu("Faces", faces(state)));
+    entries.push(submenu("Camera", cameras(state)));
+    entries.push(submenu("Trusted Places", places(state)));
+    entries.push(Entry::Separator);
+    if cfg!(not(target_os = "linux")) {
+        entries.push(face_entry(FaceAction::SetPassword, "Set Password\u{2026}"));
+    }
+    entries.push(face_entry(
+        FaceAction::UnlockVault,
+        "Confirm It's You\u{2026}",
+    ));
+    entries.push(face_entry(FaceAction::SetUp, "Set Up\u{2026}"));
+    entries.push(Entry::Separator);
+    entries.push(submenu("Scan On", scan_on()));
+    entries.push(submenu("Match", matching()));
+    entries.push(submenu("Spoof Check", liveness()));
+    entries.push(submenu("Animation", animation()));
+    entries.push(submenu("Scan For", seconds()));
+    entries.push(submenu("Distance", distance()));
+    entries.push(Entry::Separator);
+    entries.push(face_entry(FaceAction::RetryOnce, "Try Once More"));
+    entries.push(face_entry(FaceAction::RetryOnHover, "Point to Try Again"));
+    if cfg!(target_os = "macos") {
+        entries.push(submenu("Edge Light", edge_light()));
+    }
+    entries.push(face_entry(FaceAction::Sound, "Play Sound"));
+    if cfg!(target_os = "macos") {
+        entries.push(face_entry(FaceAction::Haptics, "Haptics"));
+    }
+    entries.push(submenu("Turn Off If Unused For", idle()));
+    entries.push(Entry::Separator);
+    entries.push(face_entry(FaceAction::Reset, "Reset Face Unlock\u{2026}"));
+    entries
+}
+
+/// A face is a submenu named after it. The list ends with the actions for all faces.
+fn faces(state: &TrayState) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for face in &state.face.faces {
+        let name = title(&face.name);
+        let label = if face.stale {
+            format!("{name} (Learn Again)")
+        } else {
+            name
+        };
+        entries.push(submenu(
+            &label,
+            vec![
+                face_entry(FaceAction::UseFace(face.id), "Use This Face"),
+                Entry::Separator,
+                face_entry(FaceAction::RenameFace(face.id), "Rename\u{2026}"),
+                face_entry(FaceAction::LearnFace(face.id), "Learn Again\u{2026}"),
+                face_entry(FaceAction::RemoveFace(face.id), "Remove\u{2026}"),
+            ],
+        ));
+    }
+    if !state.face.faces.is_empty() {
+        entries.push(Entry::Separator);
+    }
+    entries.push(face_entry(FaceAction::AddFace, "Add a Face\u{2026}"));
+    entries.push(face_entry(
+        FaceAction::RemoveAllFaces,
+        "Remove All Faces\u{2026}",
+    ));
+    entries
+}
+
+fn cameras(state: &TrayState) -> Vec<Entry> {
+    let mut entries = vec![
+        face_entry(FaceAction::Camera(None), "Automatic"),
+        Entry::Separator,
+    ];
+    if let Some(chosen) = &state.face.camera {
+        if !state.face.cameras.iter().any(|camera| &camera.id == chosen) {
+            entries.push(face_entry(
+                FaceAction::Camera(Some(chosen.clone())),
+                "Chosen Camera Not Connected",
+            ));
+        }
+    }
+    for camera in &state.face.cameras {
+        entries.push(face_entry(
+            FaceAction::Camera(Some(camera.id.clone())),
+            &title(&camera.name),
+        ));
+    }
+    entries
+}
+
+fn places(state: &TrayState) -> Vec<Entry> {
+    let places = &state.face.places;
+    let mut entries = vec![
+        face_entry(FaceAction::PlacesOnly, "Only Unlock at Trusted Places"),
+        Entry::Separator,
+    ];
+    if let Some(network) = &places.network {
+        if !places.networks.contains(network) {
+            entries.push(face_entry(
+                FaceAction::TrustNetwork,
+                &format!("Trust \u{201c}{}\u{201d}", title(network)),
+            ));
+        }
+    }
+    entries.push(face_entry(FaceAction::TrustLocation, "Trust This Location"));
+    let forget: Vec<Entry> = places
+        .networks
+        .iter()
+        .map(|name| {
+            let label = format!("Forget \u{201c}{}\u{201d}", title(name));
+            face_entry(FaceAction::ForgetNetwork(name.clone()), &label)
+        })
+        .chain(places.locations.iter().map(|name| {
+            let label = format!("Forget \u{201c}{}\u{201d}", title(name));
+            face_entry(FaceAction::ForgetLocation(name.clone()), &label)
+        }))
+        .collect();
+    if !forget.is_empty() {
+        entries.push(Entry::Separator);
+        entries.extend(forget);
+    }
+    if cfg!(target_os = "macos") {
+        entries.push(Entry::Separator);
+        entries.push(face_entry(
+            FaceAction::PlacesNotice,
+            "Say So on the Lock Screen",
+        ));
+    }
+    entries
+}
+
+fn scan_on() -> Vec<Entry> {
+    let mut entries = vec![
+        face_entry(FaceAction::OnWake, "Wake"),
+        face_entry(FaceAction::OnLock, "Lock"),
+    ];
+    if has_space_bar() {
+        entries.push(face_entry(FaceAction::OnSpace, "Space Bar"));
+    }
+    entries
+}
+
+fn matching() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::Matching(FaceMatch::Relaxed), "Relaxed"),
+        face_entry(FaceAction::Matching(FaceMatch::Standard), "Standard"),
+        face_entry(FaceAction::Matching(FaceMatch::Strict), "Strict"),
+    ]
+}
+
+fn liveness() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::Liveness(FaceLiveness::Off), "Off"),
+        face_entry(FaceAction::Liveness(FaceLiveness::Light), "Light"),
+        face_entry(FaceAction::Liveness(FaceLiveness::Heavy), "Heavy"),
+    ]
+}
+
+fn animation() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::Style(FaceStyle::Hidden), "None"),
+        face_entry(FaceAction::Style(FaceStyle::Minimal), "Small"),
+        face_entry(FaceAction::Style(FaceStyle::Full), "Full"),
+    ]
+}
+
+fn distance() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::Distance(FaceDistance::Close), "Close"),
+        face_entry(FaceAction::Distance(FaceDistance::Standard), "Default"),
+        face_entry(FaceAction::Distance(FaceDistance::Far), "Far"),
+        face_entry(FaceAction::Distance(FaceDistance::Farther), "Farther"),
+    ]
+}
+
+fn seconds() -> Vec<Entry> {
+    [3, 5, 8, 10]
+        .into_iter()
+        .map(|seconds| {
+            let label = format!("{seconds} Seconds");
+            face_entry(FaceAction::Seconds(seconds), &label)
+        })
+        .collect()
+}
+
+fn edge_light() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::EdgeLight, "Light Up in the Dark"),
+        Entry::Separator,
+        face_entry(
+            FaceAction::Darkness(FaceDarkness::VeryDark),
+            "Only When Very Dark",
+        ),
+        face_entry(FaceAction::Darkness(FaceDarkness::Standard), "Default"),
+        face_entry(FaceAction::Darkness(FaceDarkness::Dim), "Also When Dim"),
+    ]
+}
+
+fn idle() -> Vec<Entry> {
+    vec![
+        face_entry(FaceAction::IdleDays(7), "7 Days"),
+        face_entry(FaceAction::IdleDays(14), "14 Days"),
+        face_entry(FaceAction::IdleDays(30), "30 Days"),
+        face_entry(FaceAction::IdleDays(0), "Never"),
+    ]
+}
+
+/// The space bar can start a scan on macOS, and on Linux under X11.
+fn has_space_bar() -> bool {
+    cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux")
+            && std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session == "x11"))
+}
+
+/// A name cut to the title length. Cuts between characters, never inside one.
+fn title(name: &str) -> String {
+    if name.chars().count() <= TITLE_CHARS {
+        return name.to_string();
+    }
+    let mut cut: String = name.chars().take(TITLE_CHARS).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// The native menus read "&" as the mark of a shortcut letter, and "&&" as a "&".
+#[cfg(any(target_os = "macos", windows, test))]
+fn native_text(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+/// The D-Bus menu reads "_" as the mark of a shortcut letter, and "__" as a "_".
+#[cfg(any(target_os = "linux", test))]
+fn dbus_text(text: &str) -> String {
+    text.replace('_', "__")
+}
 
 /// Every item of a menu and its submenus.
-#[cfg(any(target_os = "macos", windows, test))]
-fn actions(entries: &'static [Entry]) -> Vec<TrayAction> {
+#[cfg(test)]
+fn actions(entries: &[Entry]) -> Vec<TrayAction> {
     entries
         .iter()
         .flat_map(|entry| match entry {
-            Entry::Item(action, _) => vec![*action],
+            Entry::Item(action, _) => vec![action.clone()],
             Entry::Submenu(_, inside) => actions(inside),
-            Entry::Version | Entry::Separator => Vec::new(),
+            Entry::Text(_) | Entry::Separator => Vec::new(),
         })
         .collect()
 }
@@ -158,8 +551,95 @@ fn actions(entries: &'static [Entry]) -> Vec<TrayAction> {
 /// Icon edge in physical pixels. The menu bar and status area scale it.
 const ICON_SIZE: usize = 36;
 
+/// Every action whose id is fixed. The ids with numbers or names are in `action_for_id`.
 #[cfg(any(target_os = "macos", windows, test))]
-fn id(action: TrayAction) -> String {
+fn fixed_actions() -> Vec<TrayAction> {
+    use FaceAction as F;
+    let mut actions = vec![
+        TrayAction::PlayPause,
+        TrayAction::Next,
+        TrayAction::Previous,
+        TrayAction::StartFocus(Focus::Short),
+        TrayAction::StartFocus(Focus::Long),
+        TrayAction::SkipPhase,
+        TrayAction::CancelTimer,
+        TrayAction::OpenShelf,
+        TrayAction::ClearShelf,
+        TrayAction::ToggleMicrophone,
+        TrayAction::JoinMeeting,
+        TrayAction::ToggleIsland,
+        TrayAction::ShowOn(Display::Main),
+        TrayAction::ShowOn(Display::Pointer),
+        TrayAction::ToggleHideWhenIdle,
+        TrayAction::ToggleHideInFullscreen,
+        TrayAction::ToggleSongTitles,
+        TrayAction::ToggleLens,
+        TrayAction::ToggleDownloads,
+        TrayAction::ToggleMeetings,
+        TrayAction::SetCalendarLink,
+        TrayAction::ToggleUpdates,
+        TrayAction::ToggleAutoUpdate,
+        TrayAction::Update,
+        TrayAction::ToggleOpenAtLogin,
+        TrayAction::Quit,
+    ];
+    actions.extend(
+        [1, 3, 5, 10, 15, 25, 45, 60]
+            .into_iter()
+            .map(TrayAction::StartTimer),
+    );
+    let face = [
+        F::Toggle,
+        F::AddFace,
+        F::RemoveAllFaces,
+        F::SetPassword,
+        F::UnlockVault,
+        F::SetUp,
+        F::OnWake,
+        F::OnLock,
+        F::OnSpace,
+        F::Matching(FaceMatch::Relaxed),
+        F::Matching(FaceMatch::Standard),
+        F::Matching(FaceMatch::Strict),
+        F::Liveness(FaceLiveness::Off),
+        F::Liveness(FaceLiveness::Light),
+        F::Liveness(FaceLiveness::Heavy),
+        F::Distance(FaceDistance::Close),
+        F::Distance(FaceDistance::Standard),
+        F::Distance(FaceDistance::Far),
+        F::Distance(FaceDistance::Farther),
+        F::Style(FaceStyle::Hidden),
+        F::Style(FaceStyle::Minimal),
+        F::Style(FaceStyle::Full),
+        F::Seconds(3),
+        F::Seconds(5),
+        F::Seconds(8),
+        F::Seconds(10),
+        F::RetryOnce,
+        F::RetryOnHover,
+        F::EdgeLight,
+        F::Darkness(FaceDarkness::VeryDark),
+        F::Darkness(FaceDarkness::Standard),
+        F::Darkness(FaceDarkness::Dim),
+        F::Sound,
+        F::Haptics,
+        F::IdleDays(7),
+        F::IdleDays(14),
+        F::IdleDays(30),
+        F::IdleDays(0),
+        F::Camera(None),
+        F::PlacesOnly,
+        F::TrustNetwork,
+        F::TrustLocation,
+        F::PlacesNotice,
+        F::Reset,
+    ];
+    actions.extend(face.into_iter().map(TrayAction::Face));
+    actions
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn id(action: &TrayAction) -> String {
     match action {
         TrayAction::PlayPause => "play_pause".into(),
         TrayAction::Next => "next".into(),
@@ -187,22 +667,131 @@ fn id(action: TrayAction) -> String {
         TrayAction::ToggleAutoUpdate => "auto_update".into(),
         TrayAction::Update => "update".into(),
         TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
+        TrayAction::Face(face) => face_id(face),
         TrayAction::Quit => "quit".into(),
     }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn face_id(action: &FaceAction) -> String {
+    match action {
+        FaceAction::Toggle => "face-use".into(),
+        FaceAction::AddFace => "face-add".into(),
+        FaceAction::RemoveAllFaces => "face-remove".into(),
+        FaceAction::UseFace(face) => format!("face-pick-{face}"),
+        FaceAction::RemoveFace(face) => format!("face-drop-{face}"),
+        FaceAction::LearnFace(face) => format!("face-learn-{face}"),
+        FaceAction::RenameFace(face) => format!("face-name-{face}"),
+        FaceAction::Reset => "face-reset".into(),
+        FaceAction::SetPassword => "face-password".into(),
+        FaceAction::UnlockVault => "face-unlock".into(),
+        FaceAction::SetUp => "face-setup".into(),
+        FaceAction::OnWake => "face-wake".into(),
+        FaceAction::OnLock => "face-lock".into(),
+        FaceAction::OnSpace => "face-space".into(),
+        FaceAction::Matching(FaceMatch::Relaxed) => "face-match-relaxed".into(),
+        FaceAction::Matching(FaceMatch::Standard) => "face-match-standard".into(),
+        FaceAction::Matching(FaceMatch::Strict) => "face-match-strict".into(),
+        FaceAction::Liveness(FaceLiveness::Off) => "face-spoof-off".into(),
+        FaceAction::Liveness(FaceLiveness::Light) => "face-spoof-light".into(),
+        FaceAction::Liveness(FaceLiveness::Heavy) => "face-spoof-heavy".into(),
+        FaceAction::Distance(FaceDistance::Close) => "face-distance-close".into(),
+        FaceAction::Distance(FaceDistance::Standard) => "face-distance-standard".into(),
+        FaceAction::Distance(FaceDistance::Far) => "face-distance-far".into(),
+        FaceAction::Distance(FaceDistance::Farther) => "face-distance-farther".into(),
+        FaceAction::Style(FaceStyle::Hidden) => "face-animation-none".into(),
+        FaceAction::Style(FaceStyle::Minimal) => "face-animation-small".into(),
+        FaceAction::Style(FaceStyle::Full) => "face-animation-full".into(),
+        FaceAction::Seconds(seconds) => format!("face-seconds-{seconds}"),
+        FaceAction::RetryOnce => "face-retry-once".into(),
+        FaceAction::RetryOnHover => "face-retry-hover".into(),
+        FaceAction::EdgeLight => "face-edge-light".into(),
+        FaceAction::Darkness(FaceDarkness::VeryDark) => "face-darkness-very-dark".into(),
+        FaceAction::Darkness(FaceDarkness::Standard) => "face-darkness-standard".into(),
+        FaceAction::Darkness(FaceDarkness::Dim) => "face-darkness-dim".into(),
+        FaceAction::Sound => "face-sound".into(),
+        FaceAction::Haptics => "face-haptics".into(),
+        FaceAction::IdleDays(days) => format!("face-idle-{days}"),
+        FaceAction::Camera(None) => "camera-auto".into(),
+        FaceAction::Camera(Some(camera)) => format!("camera-{}", hex(camera)),
+        FaceAction::PlacesOnly => "places-only".into(),
+        FaceAction::TrustNetwork => "places-trust-network".into(),
+        FaceAction::TrustLocation => "places-trust-location".into(),
+        FaceAction::ForgetNetwork(network) => format!("places-forget-network-{}", hex(network)),
+        FaceAction::ForgetLocation(location) => {
+            format!("places-forget-location-{}", hex(location))
+        }
+        FaceAction::PlacesNotice => "places-notice".into(),
+    }
+}
+
+/// Names become ids as hex, so any text is safe and ids stay unique.
+#[cfg(any(target_os = "macos", windows, test))]
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The text of a hex id. Only the lowercase form that `hex` writes is accepted.
+#[cfg(any(target_os = "macos", windows, test))]
+fn unhex(text: &str) -> Option<String> {
+    let digits = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    if !text.len().is_multiple_of(2) || !text.as_bytes().iter().all(digits) {
+        return None;
+    }
+    let bytes = text
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// A number written the way `format!` writes it, so "07" and "+7" are refused.
+#[cfg(any(target_os = "macos", windows, test))]
+fn number(text: &str) -> Option<u64> {
+    text.parse::<u64>()
+        .ok()
+        .filter(|number| number.to_string() == text)
 }
 
 /// Exact match only, so a malformed id such as "timer-05" or "timer-7"
 /// (not a listed duration) maps to `None`.
 #[cfg(any(target_os = "macos", windows, test))]
 fn action_for_id(id: &str) -> Option<TrayAction> {
-    actions(ENTRIES)
+    let face = |action| Some(TrayAction::Face(action));
+    if let Some(number) = id.strip_prefix("face-pick-").and_then(number) {
+        return face(FaceAction::UseFace(number));
+    }
+    if let Some(number) = id.strip_prefix("face-drop-").and_then(number) {
+        return face(FaceAction::RemoveFace(number));
+    }
+    if let Some(number) = id.strip_prefix("face-learn-").and_then(number) {
+        return face(FaceAction::LearnFace(number));
+    }
+    if let Some(number) = id.strip_prefix("face-name-").and_then(number) {
+        return face(FaceAction::RenameFace(number));
+    }
+    if let Some(camera) = id.strip_prefix("camera-").and_then(unhex) {
+        return face(FaceAction::Camera(Some(camera)));
+    }
+    if let Some(network) = id.strip_prefix("places-forget-network-").and_then(unhex) {
+        return face(FaceAction::ForgetNetwork(network));
+    }
+    if let Some(location) = id.strip_prefix("places-forget-location-").and_then(unhex) {
+        return face(FaceAction::ForgetLocation(location));
+    }
+    fixed_actions()
         .into_iter()
-        .find(|action| self::id(*action) == id)
+        .find(|action| self::id(action) == id)
 }
 
 /// Transport items need a session, and Next and Previous need their flags.
 /// What shapes the island means nothing while it is off altogether.
-fn enabled(action: TrayAction, state: &TrayState) -> bool {
+fn enabled(action: &TrayAction, state: &TrayState) -> bool {
     match action {
         TrayAction::PlayPause => state.has_media,
         TrayAction::Next => state.has_media && state.can_next,
@@ -214,6 +803,7 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
         TrayAction::JoinMeeting => state.can_join,
         TrayAction::SetCalendarLink => state.settings.show_meetings,
         TrayAction::Update => state.has_update,
+        TrayAction::Face(face) => face_enabled(face, state),
         TrayAction::ToggleAutoUpdate => state.settings.check_for_updates,
         TrayAction::OpenShelf
         | TrayAction::ShowOn(_)
@@ -232,12 +822,98 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
     }
 }
 
+/// Nothing works without the system's support. The settings wait for the
+/// switch, and the last Scan On item stays on so a scan always has a trigger.
+/// Faces and cameras can be managed on their own, but a camera that is not
+/// connected cannot be chosen.
+fn face_enabled(action: &FaceAction, state: &TrayState) -> bool {
+    let face = &state.face;
+    let settings = state.settings.face;
+    if !face.supported {
+        return false;
+    }
+    let known = |id: u64| face.faces.iter().find(|entry| entry.id == id);
+    match action {
+        // Switching it on asks for whatever is missing.
+        FaceAction::Toggle => true,
+        FaceAction::AddFace | FaceAction::SetPassword | FaceAction::Reset => true,
+        FaceAction::RemoveAllFaces => face.enrolled() > 0 || face.damaged,
+        FaceAction::LearnFace(id) | FaceAction::RenameFace(id) | FaceAction::RemoveFace(id) => {
+            known(*id).is_some()
+        }
+        FaceAction::UseFace(id) => settings.enabled && known(*id).is_some_and(|f| !f.stale),
+        FaceAction::UnlockVault => settings.enabled && !face.vault_open,
+        FaceAction::SetUp => face.needs_setup,
+        FaceAction::OnWake | FaceAction::OnLock | FaceAction::OnSpace => {
+            let on = face_checked(action, state) == Some(true);
+            settings.enabled && !(on && scan_on_count(&settings) == 1)
+        }
+        FaceAction::Camera(Some(id)) => {
+            settings.enabled && face.cameras.iter().any(|camera| &camera.id == id)
+        }
+        _ => settings.enabled,
+    }
+}
+
+/// How many Scan On items are on.
+fn scan_on_count(face: &FaceSettings) -> usize {
+    [face.on_wake, face.on_lock, has_space_bar() && face.on_space]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+}
+
+/// The check mark of a face item, or `None` for an ordinary one.
+fn face_checked(action: &FaceAction, state: &TrayState) -> Option<bool> {
+    let settings = &state.settings.face;
+    let face = &state.face;
+    Some(match action {
+        FaceAction::Toggle => settings.enabled,
+        FaceAction::OnWake => settings.on_wake,
+        FaceAction::OnLock => settings.on_lock,
+        FaceAction::OnSpace => settings.on_space,
+        FaceAction::Matching(matching) => settings.matching == *matching,
+        FaceAction::Liveness(liveness) => settings.liveness == *liveness,
+        FaceAction::Distance(distance) => settings.distance == *distance,
+        FaceAction::Style(style) => settings.style == *style,
+        FaceAction::Seconds(seconds) => settings.seconds == *seconds,
+        FaceAction::RetryOnce => settings.retry_once,
+        FaceAction::RetryOnHover => settings.retry_on_hover,
+        FaceAction::EdgeLight => settings.edge_light,
+        FaceAction::Darkness(darkness) => settings.darkness == *darkness,
+        FaceAction::Sound => settings.sound,
+        FaceAction::Haptics => settings.haptics,
+        FaceAction::IdleDays(days) => settings.idle_days == *days,
+        FaceAction::UseFace(id) => face
+            .faces
+            .iter()
+            .any(|entry| entry.id == *id && entry.enabled),
+        FaceAction::Camera(camera) => face.camera == *camera,
+        FaceAction::PlacesOnly => face.places.on,
+        FaceAction::PlacesNotice => face.places.notice,
+        FaceAction::AddFace
+        | FaceAction::RemoveAllFaces
+        | FaceAction::LearnFace(_)
+        | FaceAction::RenameFace(_)
+        | FaceAction::RemoveFace(_)
+        | FaceAction::Reset
+        | FaceAction::SetPassword
+        | FaceAction::UnlockVault
+        | FaceAction::SetUp
+        | FaceAction::TrustNetwork
+        | FaceAction::TrustLocation
+        | FaceAction::ForgetNetwork(_)
+        | FaceAction::ForgetLocation(_) => return None,
+    })
+}
+
 /// The check mark of a toggle, or `None` for an ordinary item.
-fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
+fn checked(action: &TrayAction, state: &TrayState) -> Option<bool> {
     let settings = &state.settings;
     match action {
+        TrayAction::Face(face) => face_checked(face, state),
         TrayAction::ToggleIsland => Some(settings.show_island),
-        TrayAction::ShowOn(display) => Some(settings.display == display),
+        TrayAction::ShowOn(display) => Some(settings.display == *display),
         TrayAction::ToggleHideWhenIdle => Some(settings.hide_when_idle),
         TrayAction::ToggleHideInFullscreen => Some(settings.hide_in_fullscreen),
         TrayAction::ToggleSongTitles => Some(settings.show_song_titles),
@@ -360,24 +1036,36 @@ impl Tray {
     /// Does nothing when the state is unchanged and the check marks already
     /// show it. The second half matters because the menu toggles a check
     /// mark by itself when clicked, even if the app then refuses the change.
+    /// A change in the list of faces, cameras, or places builds the menu again.
     pub fn update(&mut self, state: TrayState) {
-        if self.last == Some(state) && self.in_sync(&state) {
+        if self.last.as_ref() == Some(&state) && self.in_sync(&state) {
             return;
         }
-        for kind in items(self.menu.items()) {
-            apply(&kind, &state);
+        let shape_changed = self
+            .last
+            .as_ref()
+            .is_none_or(|last| entries(last) != entries(&state));
+        if shape_changed {
+            if let Ok(menu) = build_menu(&state) {
+                self._icon.set_menu(Some(Box::new(menu.clone())));
+                self.menu = menu;
+            }
+        } else {
+            for kind in items(self.menu.items()) {
+                apply(&kind, &state);
+            }
         }
         self.last = Some(state);
     }
 
     fn in_sync(&self, state: &TrayState) -> bool {
-        self.menu.items().iter().all(|kind| {
+        items(self.menu.items()).iter().all(|kind| {
             let Some(action) = kind_action(kind) else {
                 return true;
             };
             let enabled_now = kind_enabled(kind);
             let checked_now = kind_checked(kind);
-            enabled_now == enabled(action, state) && checked_now == checked(action, state)
+            enabled_now == enabled(&action, state) && checked_now == checked(&action, state)
         })
     }
 }
@@ -398,7 +1086,7 @@ fn items(kinds: Vec<tray_icon::menu::MenuItemKind>) -> Vec<tray_icon::menu::Menu
 #[cfg(any(target_os = "macos", windows))]
 fn build_menu(state: &TrayState) -> Result<tray_icon::menu::Menu, String> {
     let menu = tray_icon::menu::Menu::new();
-    for entry in ENTRIES {
+    for entry in &entries(state) {
         let item = build_item(entry, state)?;
         menu.append(item.as_ref()).map_err(|e| e.to_string())?;
     }
@@ -411,11 +1099,11 @@ fn build_item(
     state: &TrayState,
 ) -> Result<Box<dyn tray_icon::menu::IsMenuItem>, String> {
     use tray_icon::menu::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
-    Ok(match *entry {
+    Ok(match entry {
         Entry::Separator => Box::new(PredefinedMenuItem::separator()),
-        Entry::Version => Box::new(MenuItem::new(VERSION, false, None)),
+        Entry::Text(text) => Box::new(MenuItem::new(native_text(text), false, None)),
         Entry::Submenu(label, inside) => {
-            let submenu = Submenu::new(label, true);
+            let submenu = Submenu::new(native_text(label), true);
             for entry in inside {
                 let item = build_item(entry, state)?;
                 submenu.append(item.as_ref()).map_err(|e| e.to_string())?;
@@ -424,6 +1112,7 @@ fn build_item(
         }
         Entry::Item(action, label) => {
             let enabled = enabled(action, state);
+            let label = native_text(label);
             match checked(action, state) {
                 Some(on) => Box::new(CheckMenuItem::with_id(id(action), label, enabled, on, None)),
                 None => Box::new(MenuItem::with_id(id(action), label, enabled, None)),
@@ -468,10 +1157,10 @@ fn apply(kind: &tray_icon::menu::MenuItemKind, state: &TrayState) {
         return;
     };
     match kind {
-        MenuItemKind::MenuItem(item) => item.set_enabled(enabled(action, state)),
+        MenuItemKind::MenuItem(item) => item.set_enabled(enabled(&action, state)),
         MenuItemKind::Check(item) => {
-            item.set_enabled(enabled(action, state));
-            if let Some(on) = checked(action, state) {
+            item.set_enabled(enabled(&action, state));
+            if let Some(on) = checked(&action, state) {
                 item.set_checked(on);
             }
         }
@@ -511,7 +1200,7 @@ impl ksni::Tray for LinuxTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        self.build(ENTRIES)
+        self.build(&entries(&self.state))
     }
 }
 
@@ -523,11 +1212,11 @@ impl LinuxTray {
 
     fn item(&self, entry: &Entry) -> ksni::MenuItem<Self> {
         use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
-        let (action, label) = match *entry {
+        let (action, label) = match entry {
             Entry::Separator => return ksni::MenuItem::Separator,
-            Entry::Version => {
+            Entry::Text(text) => {
                 return StandardItem {
-                    label: VERSION.into(),
+                    label: dbus_text(text),
                     enabled: false,
                     ..Default::default()
                 }
@@ -535,20 +1224,21 @@ impl LinuxTray {
             }
             Entry::Submenu(label, inside) => {
                 return SubMenu {
-                    label: label.into(),
+                    label: dbus_text(label),
                     submenu: self.build(inside),
                     ..Default::default()
                 }
                 .into()
             }
-            Entry::Item(action, label) => (action, label),
+            Entry::Item(action, label) => (action.clone(), dbus_text(label)),
         };
+        let enabled = enabled(&action, &self.state);
+        let check = checked(&action, &self.state);
         let on_action = Arc::clone(&self.on_action);
-        let activate = Box::new(move |_: &mut Self| on_action(action));
-        let enabled = enabled(action, &self.state);
-        match checked(action, &self.state) {
+        let activate = Box::new(move |_: &mut Self| on_action(action.clone()));
+        match check {
             Some(checked) => CheckmarkItem {
-                label: label.into(),
+                label,
                 enabled,
                 checked,
                 activate,
@@ -556,7 +1246,7 @@ impl LinuxTray {
             }
             .into(),
             None => StandardItem {
-                label: label.into(),
+                label,
                 enabled,
                 activate,
                 ..Default::default()
@@ -574,9 +1264,12 @@ impl Tray {
         on_action: Arc<dyn Fn(TrayAction) + Send + Sync>,
     ) -> Result<Self, String> {
         use ksni::blocking::TrayMethods;
-        let handle = LinuxTray { state, on_action }
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let handle = LinuxTray {
+            state: state.clone(),
+            on_action,
+        }
+        .spawn()
+        .map_err(|e| e.to_string())?;
         Ok(Self {
             handle,
             last: state,
@@ -587,8 +1280,8 @@ impl Tray {
         if self.last == state {
             return;
         }
-        self.last = state;
-        self.handle.update(|tray| tray.state = state);
+        self.last = state.clone();
+        self.handle.update(move |tray| tray.state = state);
     }
 }
 
@@ -611,21 +1304,61 @@ impl Tray {
 mod tests {
     use super::*;
 
-    fn labels(entries: &[Entry]) -> Vec<&'static str> {
+    fn labels(entries: &[Entry]) -> Vec<&str> {
         entries
             .iter()
             .map(|entry| match entry {
-                Entry::Item(_, label) | Entry::Submenu(label, _) => *label,
-                Entry::Version => VERSION,
+                Entry::Item(_, label) | Entry::Submenu(label, _) | Entry::Text(label) => {
+                    label.as_str()
+                }
                 Entry::Separator => "---",
             })
             .collect()
     }
 
+    /// Every item with its label, at any depth.
+    fn rows(entries: &[Entry]) -> Vec<(&TrayAction, &str)> {
+        entries
+            .iter()
+            .flat_map(|entry| match entry {
+                Entry::Item(action, label) => vec![(action, label.as_str())],
+                Entry::Submenu(_, inside) => rows(inside),
+                Entry::Text(_) | Entry::Separator => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The inside of the submenu with this label.
+    fn submenu_of<'a>(entries: &'a [Entry], label: &str) -> &'a [Entry] {
+        entries
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Submenu(name, inside) if name == label => Some(inside.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no submenu {label:?}"))
+    }
+
+    fn face(id: u64, name: &str, enabled: bool, stale: bool) -> FaceEntry {
+        FaceEntry {
+            id,
+            name: name.into(),
+            enabled,
+            stale,
+        }
+    }
+
+    fn camera(id: &str, name: &str) -> CameraEntry {
+        CameraEntry {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn menu_order_and_capitalization_match_the_spec() {
         assert_eq!(
-            labels(ENTRIES),
+            labels(&entries(&TrayState::default())),
             [
                 "Play or Pause",
                 "Next Track",
@@ -644,21 +1377,22 @@ mod tests {
                 "Show Island",
                 "Show On",
                 "Options",
+                "Face Unlock",
                 "---",
-                concat!("LiveCapsule ", env!("CARGO_PKG_VERSION")),
+                VERSION,
                 "Update Now",
                 "Quit LiveCapsule",
             ]
         );
-        let link = labels(OPTIONS).contains(&"Set Calendar Link\u{2026}");
+        let link = labels(&options()).contains(&"Set Calendar Link\u{2026}");
         assert_eq!(link, cfg!(not(target_os = "macos")));
     }
 
     #[test]
     fn transport_items_follow_media_and_flags() {
         let none = TrayState::default();
-        assert!(!enabled(TrayAction::PlayPause, &none));
-        assert!(!enabled(TrayAction::Next, &none));
+        assert!(!enabled(&TrayAction::PlayPause, &none));
+        assert!(!enabled(&TrayAction::Next, &none));
 
         let media = TrayState {
             has_media: true,
@@ -666,10 +1400,10 @@ mod tests {
             can_previous: true,
             ..TrayState::default()
         };
-        assert!(enabled(TrayAction::PlayPause, &media));
-        assert!(!enabled(TrayAction::Next, &media));
-        assert!(enabled(TrayAction::Previous, &media));
-        assert!(enabled(TrayAction::Quit, &none));
+        assert!(enabled(&TrayAction::PlayPause, &media));
+        assert!(!enabled(&TrayAction::Next, &media));
+        assert!(enabled(&TrayAction::Previous, &media));
+        assert!(enabled(&TrayAction::Quit, &none));
     }
 
     #[test]
@@ -680,7 +1414,7 @@ mod tests {
         };
         state.settings.show_lens = false;
         state.settings.display = Display::Pointer;
-        let shows = |action| checked(action, &state);
+        let shows = |action| checked(&action, &state);
         assert_eq!(shows(TrayAction::ToggleIsland), Some(true));
         assert_eq!(shows(TrayAction::ToggleLens), Some(false));
         assert_eq!(shows(TrayAction::ToggleOpenAtLogin), Some(true));
@@ -689,19 +1423,19 @@ mod tests {
         assert_eq!(shows(TrayAction::ShowOn(Display::Main)), Some(false));
         assert_eq!(shows(TrayAction::ShowOn(Display::Pointer)), Some(true));
         assert_eq!(shows(TrayAction::Quit), None);
-        assert!(enabled(TrayAction::ToggleHideWhenIdle, &state));
+        assert!(enabled(&TrayAction::ToggleHideWhenIdle, &state));
         state.settings.show_island = false;
-        assert!(!enabled(TrayAction::ToggleHideWhenIdle, &state));
-        assert!(!enabled(TrayAction::ShowOn(Display::Main), &state));
+        assert!(!enabled(&TrayAction::ToggleHideWhenIdle, &state));
+        assert!(!enabled(&TrayAction::ShowOn(Display::Main), &state));
     }
 
     #[test]
     fn items_wait_for_something_to_act_on() {
         let mut state = TrayState::default();
-        assert_eq!(checked(TrayAction::ToggleMeetings, &state), Some(true));
-        assert_eq!(checked(TrayAction::ToggleUpdates, &state), Some(true));
-        assert_eq!(checked(TrayAction::ToggleDownloads, &state), Some(true));
-        assert_eq!(checked(TrayAction::ToggleMicrophone, &state), Some(false));
+        assert_eq!(checked(&TrayAction::ToggleMeetings, &state), Some(true));
+        assert_eq!(checked(&TrayAction::ToggleUpdates, &state), Some(true));
+        assert_eq!(checked(&TrayAction::ToggleDownloads, &state), Some(true));
+        assert_eq!(checked(&TrayAction::ToggleMicrophone, &state), Some(false));
         state.settings.show_meetings = false;
         let waiting = [
             TrayAction::JoinMeeting,
@@ -711,7 +1445,7 @@ mod tests {
             TrayAction::ClearShelf,
             TrayAction::ToggleMicrophone,
         ];
-        for action in waiting {
+        for action in &waiting {
             assert!(!enabled(action, &state), "{action:?}");
         }
         state.can_join = true;
@@ -720,24 +1454,48 @@ mod tests {
         state.has_files = true;
         state.microphone = Some(true);
         state.settings.show_meetings = true;
-        for action in waiting {
+        for action in &waiting {
             assert!(enabled(action, &state), "{action:?}");
         }
-        assert_eq!(checked(TrayAction::ToggleMicrophone, &state), Some(true));
+        assert_eq!(checked(&TrayAction::ToggleMicrophone, &state), Some(true));
+    }
+
+    /// A menu with every kind of face item and names that need escaping.
+    fn full_state() -> TrayState {
+        let mut state = supported();
+        state.face.faces = vec![
+            face(1, "Ana", true, false),
+            face(2, "Bo & \"_\" \u{1f3a5}", false, true),
+        ];
+        state.face.cameras = vec![
+            camera("cam-1", "FaceTime HD"),
+            camera("usb:&_/%", &"\u{dc}nicode \u{1f3a5} ".repeat(8)),
+        ];
+        state.face.camera = Some("gone/%&".into());
+        state.face.places = PlacesState {
+            on: true,
+            network: Some("Caf\u{e9}_&".into()),
+            networks: vec!["Home _ &".into()],
+            locations: vec!["Desk\n\"x\"".into()],
+            notice: true,
+        };
+        state.face.note = Some("Not at a Trusted Place".into());
+        state.settings.face.enabled = true;
+        state
     }
 
     #[test]
     fn updating_unasked_needs_the_check_for_updates() {
         let mut state = TrayState::default();
         let auto = TrayAction::ToggleAutoUpdate;
-        assert_eq!(checked(auto, &state), Some(false));
-        assert!(enabled(auto, &state));
+        assert_eq!(checked(&auto, &state), Some(false));
+        assert!(enabled(&auto, &state));
         state.settings.update_automatically = true;
         state.settings.check_for_updates = false;
-        assert_eq!(checked(auto, &state), Some(true));
-        assert!(!enabled(auto, &state));
+        assert_eq!(checked(&auto, &state), Some(true));
+        assert!(!enabled(&auto, &state));
         let at = |wanted| {
-            OPTIONS
+            options()
                 .iter()
                 .position(|e| matches!(e, Entry::Item(a, _) if *a == wanted))
         };
@@ -746,38 +1504,545 @@ mod tests {
 
     #[test]
     fn every_action_has_a_distinct_id_that_maps_back() {
-        let actions = actions(ENTRIES);
-        let ids: Vec<String> = actions.iter().map(|action| id(*action)).collect();
+        let menu = actions(&entries(&full_state()));
+        let ids: Vec<String> = menu.iter().map(id).collect();
         for (i, a) in ids.iter().enumerate() {
             assert!(!ids[..i].contains(a), "duplicate id {a}");
         }
-        for action in &actions {
-            assert_eq!(action_for_id(&id(*action)), Some(*action));
+        for action in menu.iter().chain(&fixed_actions()) {
+            assert_eq!(action_for_id(&id(action)), Some(action.clone()));
+        }
+        let fixed: Vec<String> = fixed_actions().iter().map(id).collect();
+        for (i, a) in fixed.iter().enumerate() {
+            assert!(!fixed[..i].contains(a), "duplicate id {a}");
         }
         assert_eq!(action_for_id("missing"), None);
     }
 
     #[test]
-    fn malformed_timer_ids_are_rejected() {
+    fn names_make_safe_ids() {
+        let menu = actions(&entries(&full_state()));
+        for action in &menu {
+            let id = id(action);
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b)),
+                "{id:?}"
+            );
+        }
+        let odd = "a&_\"%\u{1f3a5}/ \n";
+        assert_eq!(unhex(&hex(odd)).as_deref(), Some(odd));
+        assert_eq!(
+            action_for_id(&id(&TrayAction::Face(FaceAction::ForgetNetwork(
+                odd.into()
+            )))),
+            Some(TrayAction::Face(FaceAction::ForgetNetwork(odd.into())))
+        );
+        for bad in ["zz", "0", "4A", "+1", "g0"] {
+            assert_eq!(unhex(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn titles_cut_long_names_without_splitting_characters() {
+        let forty = "a".repeat(40);
+        assert_eq!(title(&forty), forty);
+        let long = format!("{}b", forty);
+        assert_eq!(title(&long), format!("{forty}\u{2026}"));
+        let accents = "\u{e9}".repeat(50);
+        let cut = title(&accents);
+        assert_eq!(cut.chars().count(), 41);
+        assert!(cut.starts_with(&"\u{e9}".repeat(40)));
+    }
+
+    #[test]
+    fn native_menus_escape_ampersands_and_dbus_escapes_underscores() {
+        assert_eq!(native_text("Save & Quit"), "Save && Quit");
+        assert_eq!(native_text("plain"), "plain");
+        assert_eq!(dbus_text("a_b & c"), "a__b & c");
+        assert_eq!(dbus_text("plain"), "plain");
+    }
+
+    #[test]
+    fn face_menu_order_matches_the_spec() {
+        let mut expected = vec![
+            "Use Face Unlock",
+            "Faces",
+            "Camera",
+            "Trusted Places",
+            "---",
+        ];
+        if cfg!(not(target_os = "linux")) {
+            expected.push("Set Password\u{2026}");
+        }
+        expected.extend([
+            "Confirm It's You\u{2026}",
+            "Set Up\u{2026}",
+            "---",
+            "Scan On",
+            "Match",
+            "Spoof Check",
+            "Animation",
+            "Scan For",
+            "Distance",
+            "---",
+            "Try Once More",
+            "Point to Try Again",
+        ]);
+        if cfg!(target_os = "macos") {
+            expected.extend(["Edge Light", "Play Sound", "Haptics"]);
+        } else {
+            expected.push("Play Sound");
+        }
+        expected.extend(["Turn Off If Unused For", "---", "Reset Face Unlock\u{2026}"]);
+        assert_eq!(labels(&face_entries(&TrayState::default())), expected);
+
+        let menu = face_entries(&TrayState::default());
+        let scan_on = labels(submenu_of(&menu, "Scan On"));
+        assert_eq!(scan_on.len(), 2 + has_space_bar() as usize);
+        assert_eq!(
+            labels(submenu_of(&face_entries(&TrayState::default()), "Scan For")),
+            ["3 Seconds", "5 Seconds", "8 Seconds", "10 Seconds"]
+        );
+        assert_eq!(
+            labels(submenu_of(
+                &face_entries(&TrayState::default()),
+                "Turn Off If Unused For"
+            )),
+            ["7 Days", "14 Days", "30 Days", "Never"]
+        );
+        assert_eq!(
+            labels(submenu_of(&face_entries(&TrayState::default()), "Distance")),
+            ["Close", "Default", "Far", "Farther"]
+        );
+        assert_eq!(
+            labels(submenu_of(
+                &face_entries(&TrayState::default()),
+                "Edge Light"
+            ))
+            .len(),
+            if cfg!(target_os = "macos") { 5 } else { 0 }
+        );
+    }
+
+    #[test]
+    fn edge_light_darkness_is_only_on_macos() {
+        let state = supported();
+        let menu = face_entries(&state);
+        let darkness = rows(&menu)
+            .into_iter()
+            .filter(|(action, _)| matches!(action, TrayAction::Face(FaceAction::Darkness(_))))
+            .map(|(_, label)| label)
+            .collect::<Vec<_>>();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                darkness,
+                ["Only When Very Dark", "Default", "Also When Dim"]
+            );
+        } else {
+            assert!(darkness.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_is_missing_leads_the_face_menu_and_cannot_be_clicked() {
+        let mut state = supported();
+        state.face.note = Some("Not at a Trusted Place".into());
+        let menu = face_entries(&state);
+        assert_eq!(menu[0], Entry::Text("Not at a Trusted Place".into()));
+        assert_eq!(labels(&menu)[1], "Use Face Unlock");
+        state.face.note = None;
+        assert_eq!(labels(&face_entries(&state))[0], "Use Face Unlock");
+    }
+
+    #[test]
+    fn faces_list_each_face_with_its_actions() {
+        let state = full_state();
+        let menu = face_entries(&state);
+        let faces = submenu_of(&menu, "Faces");
+        assert_eq!(
+            labels(faces),
+            [
+                "Ana",
+                "Bo & \"_\" \u{1f3a5} (Learn Again)",
+                "---",
+                "Add a Face\u{2026}",
+                "Remove All Faces\u{2026}",
+            ]
+        );
+        let ana = submenu_of(faces, "Ana");
+        assert_eq!(
+            labels(ana),
+            [
+                "Use This Face",
+                "---",
+                "Rename\u{2026}",
+                "Learn Again\u{2026}",
+                "Remove\u{2026}"
+            ]
+        );
+        let ana_use = TrayAction::Face(FaceAction::UseFace(1));
+        assert_eq!(checked(&ana_use, &state), Some(true));
+        assert!(enabled(&ana_use, &state));
+        let stale_use = TrayAction::Face(FaceAction::UseFace(2));
+        assert!(!enabled(&stale_use, &state));
+        assert!(enabled(
+            &TrayAction::Face(FaceAction::RemoveFace(2)),
+            &state
+        ));
+        assert_eq!(
+            rows(faces)
+                .into_iter()
+                .filter(|(action, _)| **action == stale_use)
+                .count(),
+            1
+        );
+        let mut none = state.clone();
+        none.face.faces.clear();
+        assert_eq!(
+            labels(submenu_of(&face_entries(&none), "Faces")),
+            ["Add a Face\u{2026}", "Remove All Faces\u{2026}"]
+        );
+        assert!(!enabled(
+            &TrayAction::Face(FaceAction::RemoveAllFaces),
+            &none
+        ));
+    }
+
+    #[test]
+    fn camera_menu_marks_the_chosen_camera() {
+        let mut state = supported();
+        state.settings.face.enabled = true;
+        state.face.cameras = vec![camera("cam-1", "FaceTime HD")];
+        let auto = TrayAction::Face(FaceAction::Camera(None));
+        let hd = TrayAction::Face(FaceAction::Camera(Some("cam-1".into())));
+        assert_eq!(checked(&auto, &state), Some(true));
+        assert_eq!(checked(&hd, &state), Some(false));
+        assert!(enabled(&hd, &state));
+
+        state.face.camera = Some("cam-1".into());
+        assert_eq!(checked(&auto, &state), Some(false));
+        assert_eq!(checked(&hd, &state), Some(true));
+
+        state.face.camera = Some("gone".into());
+        let gone = TrayAction::Face(FaceAction::Camera(Some("gone".into())));
+        let menu = camera_entries_for_test(&state);
+        let shown = rows(&menu);
+        assert!(shown
+            .iter()
+            .any(|(action, label)| **action == gone && *label == "Chosen Camera Not Connected"));
+        assert_eq!(checked(&gone, &state), Some(true));
+        assert!(!enabled(&gone, &state));
+        assert_eq!(checked(&auto, &state), Some(false));
+    }
+
+    fn camera_entries_for_test(state: &TrayState) -> Vec<Entry> {
+        submenu_of(&face_entries(state), "Camera").to_vec()
+    }
+
+    #[test]
+    fn trusted_places_offer_new_places_and_forget_known_ones() {
+        let mut state = supported();
+        state.settings.face.enabled = true;
+        state.face.places.on = true;
+        state.face.places.network = Some("Home & Office".into());
+        let place_labels = |state: &TrayState| {
+            let menu = face_entries(state);
+            labels(submenu_of(&menu, "Trusted Places"))
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        };
+        let before = place_labels(&state);
+        assert!(before.contains(&"Trust \u{201c}Home & Office\u{201d}".to_string()));
+        assert!(before.contains(&"Trust This Location".to_string()));
+        assert_eq!(
+            before.contains(&"Say So on the Lock Screen".to_string()),
+            cfg!(target_os = "macos")
+        );
+        assert!(!before.iter().any(|label| label.starts_with("Forget")));
+
+        state.face.places.networks = vec!["Home & Office".into(), "Cafe".into()];
+        state.face.places.locations = vec!["Desk".into()];
+        let after = place_labels(&state);
+        assert!(!after
+            .iter()
+            .any(|label| label.starts_with("Trust \u{201c}")));
+        assert!(after.contains(&"Forget \u{201c}Home & Office\u{201d}".to_string()));
+        assert!(after.contains(&"Forget \u{201c}Cafe\u{201d}".to_string()));
+        assert!(after.contains(&"Forget \u{201c}Desk\u{201d}".to_string()));
+
+        let forget = TrayAction::Face(FaceAction::ForgetLocation("Desk".into()));
+        assert!(enabled(&forget, &state));
+        state.settings.face.enabled = false;
+        assert!(!enabled(&forget, &state));
+        let only = TrayAction::Face(FaceAction::PlacesOnly);
+        assert_eq!(checked(&only, &state), Some(true));
+    }
+
+    #[test]
+    fn distance_and_darkness_show_their_settings() {
+        let mut state = supported();
+        state.settings.face.enabled = true;
+        state.settings.face.distance = FaceDistance::Far;
+        state.settings.face.darkness = FaceDarkness::Dim;
+        let shows = |action| checked(&TrayAction::Face(action), &state);
+        assert_eq!(shows(FaceAction::Distance(FaceDistance::Far)), Some(true));
+        assert_eq!(
+            shows(FaceAction::Distance(FaceDistance::Standard)),
+            Some(false)
+        );
+        assert_eq!(shows(FaceAction::Darkness(FaceDarkness::Dim)), Some(true));
+        assert_eq!(
+            shows(FaceAction::Darkness(FaceDarkness::Standard)),
+            Some(false)
+        );
+        state.settings.face.enabled = false;
+        assert!(!enabled(
+            &TrayAction::Face(FaceAction::Distance(FaceDistance::Close)),
+            &state
+        ));
+    }
+
+    #[test]
+    fn notice_is_only_on_macos() {
+        let state = full_state();
+        let notice = TrayAction::Face(FaceAction::PlacesNotice);
+        assert_eq!(
+            actions(&entries(&state)).contains(&notice),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(checked(&notice, &state), Some(true));
+    }
+
+    fn face_actions() -> Vec<TrayAction> {
+        let mut actions: Vec<TrayAction> = fixed_actions()
+            .into_iter()
+            .filter(|action| matches!(action, TrayAction::Face(_)))
+            .collect();
+        actions.extend(
+            [
+                FaceAction::UseFace(1),
+                FaceAction::LearnFace(1),
+                FaceAction::RenameFace(1),
+                FaceAction::RemoveFace(1),
+                FaceAction::Camera(Some("Cam".into())),
+                FaceAction::ForgetNetwork("Home".into()),
+                FaceAction::ForgetLocation("Desk".into()),
+            ]
+            .map(TrayAction::Face),
+        );
+        actions
+    }
+
+    fn supported() -> TrayState {
+        TrayState {
+            face: FaceState {
+                supported: true,
+                faces: vec![face(1, "Ana", false, false)],
+                ..FaceState::default()
+            },
+            ..TrayState::default()
+        }
+    }
+
+    #[test]
+    fn face_items_need_support_first() {
+        let unsupported = TrayState::default();
+        for action in face_actions() {
+            assert!(!enabled(&action, &unsupported), "{action:?}");
+        }
+        let mut on = supported();
+        on.settings.face.enabled = true;
+        on.face.needs_setup = false;
+        on.face.supported = false;
+        for action in face_actions() {
+            assert!(!enabled(&action, &on), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_switch_only_needs_support() {
+        let toggle = TrayAction::Face(FaceAction::Toggle);
+        let mut state = supported();
+        assert!(enabled(&toggle, &state));
+        // Nobody knows the faces while the vault is closed, and switching it on
+        // is how a first face gets learned.
+        state.face.faces.clear();
+        state.face.needs_setup = true;
+        assert!(enabled(&toggle, &state));
+        state.settings.face.enabled = true;
+        assert!(enabled(&toggle, &state));
+    }
+
+    #[test]
+    fn faces_that_cannot_be_read_can_only_be_removed() {
+        let mut state = supported();
+        state.face.faces.clear();
+        let remove = TrayAction::Face(FaceAction::RemoveAllFaces);
+        assert!(!enabled(&remove, &state));
+        state.face.damaged = true;
+        assert!(enabled(&remove, &state));
+    }
+
+    #[test]
+    fn face_setup_and_faces_follow_their_state() {
+        let mut state = supported();
+        assert!(enabled(&TrayAction::Face(FaceAction::AddFace), &state));
+        assert!(enabled(&TrayAction::Face(FaceAction::SetPassword), &state));
+        assert!(enabled(
+            &TrayAction::Face(FaceAction::RemoveAllFaces),
+            &state
+        ));
+        assert!(!enabled(&TrayAction::Face(FaceAction::SetUp), &state));
+        state.face.faces.clear();
+        assert!(!enabled(
+            &TrayAction::Face(FaceAction::RemoveAllFaces),
+            &state
+        ));
+        state.face.needs_setup = true;
+        assert!(enabled(&TrayAction::Face(FaceAction::SetUp), &state));
+    }
+
+    #[test]
+    fn face_settings_wait_for_the_switch() {
+        let state = supported();
+        for action in face_actions() {
+            let only_switch = matches!(
+                action,
+                TrayAction::Face(
+                    FaceAction::Toggle
+                        | FaceAction::AddFace
+                        | FaceAction::RemoveAllFaces
+                        | FaceAction::LearnFace(_)
+                        | FaceAction::RenameFace(_)
+                        | FaceAction::RemoveFace(_)
+                        | FaceAction::Reset
+                        | FaceAction::SetPassword
+                        | FaceAction::SetUp
+                )
+            );
+            if !only_switch {
+                assert!(!enabled(&action, &state), "{action:?} while off");
+            }
+        }
+        let mut on = supported();
+        on.settings.face.enabled = true;
+        assert!(enabled(
+            &TrayAction::Face(FaceAction::Style(FaceStyle::Full)),
+            &on
+        ));
+        assert!(enabled(&TrayAction::Face(FaceAction::IdleDays(0)), &on));
+        assert!(enabled(&TrayAction::Face(FaceAction::UseFace(1)), &on));
+    }
+
+    #[test]
+    fn vault_asks_only_while_it_is_closed() {
+        let mut state = supported();
+        state.settings.face.enabled = true;
+        let unlock = TrayAction::Face(FaceAction::UnlockVault);
+        assert!(enabled(&unlock, &state));
+        state.face.vault_open = true;
+        assert!(!enabled(&unlock, &state));
+        state.face.vault_open = false;
+        state.settings.face.enabled = false;
+        assert!(!enabled(&unlock, &state));
+    }
+
+    #[test]
+    fn last_scan_on_item_stays_checked() {
+        let mut state = supported();
+        state.settings.face.enabled = true;
+        let wake = TrayAction::Face(FaceAction::OnWake);
+        let lock = TrayAction::Face(FaceAction::OnLock);
+        assert!(enabled(&wake, &state));
+        assert!(enabled(&lock, &state));
+        state.settings.face.on_lock = false;
+        assert!(!enabled(&wake, &state));
+        assert!(enabled(&lock, &state));
+        state.settings.face.on_lock = true;
+        assert!(enabled(&wake, &state));
+    }
+
+    #[test]
+    fn face_items_show_their_settings() {
+        let mut state = supported();
+        let shows = |action| checked(&TrayAction::Face(action), &state);
+        assert_eq!(shows(FaceAction::Toggle), Some(false));
+        assert_eq!(shows(FaceAction::OnWake), Some(true));
+        assert_eq!(shows(FaceAction::OnLock), Some(true));
+        assert_eq!(shows(FaceAction::Matching(FaceMatch::Standard)), Some(true));
+        assert_eq!(shows(FaceAction::Matching(FaceMatch::Strict)), Some(false));
+        assert_eq!(shows(FaceAction::Liveness(FaceLiveness::Light)), Some(true));
+        assert_eq!(shows(FaceAction::Style(FaceStyle::Minimal)), Some(true));
+        assert_eq!(shows(FaceAction::Seconds(5)), Some(true));
+        assert_eq!(shows(FaceAction::Seconds(3)), Some(false));
+        assert_eq!(shows(FaceAction::RetryOnce), Some(false));
+        assert_eq!(shows(FaceAction::RetryOnHover), Some(true));
+        assert_eq!(shows(FaceAction::EdgeLight), Some(true));
+        assert_eq!(shows(FaceAction::Sound), Some(false));
+        assert_eq!(shows(FaceAction::Haptics), Some(true));
+        assert_eq!(shows(FaceAction::IdleDays(30)), Some(true));
+        assert_eq!(shows(FaceAction::IdleDays(0)), Some(false));
+        assert_eq!(shows(FaceAction::AddFace), None);
+        assert_eq!(shows(FaceAction::UnlockVault), None);
+
+        state.settings.face.enabled = true;
+        state.settings.face.matching = FaceMatch::Strict;
+        let now = |action| checked(&TrayAction::Face(action), &state);
+        assert_eq!(now(FaceAction::Toggle), Some(true));
+        assert_eq!(now(FaceAction::Matching(FaceMatch::Strict)), Some(true));
+        assert_eq!(now(FaceAction::Matching(FaceMatch::Standard)), Some(false));
+    }
+
+    #[test]
+    fn face_ids_parse_back_exactly() {
         for bad in [
-            "",
-            "timer",
-            "timer-",
-            "timer-0",
-            "timer-2",
-            "timer-7",
-            "timer-05",
-            "timer--5",
-            "timer-+5",
-            "timer-5 ",
-            "timer-5x",
-            "timer-99999999999999999999",
-            "Timer-5",
-            "cancel-timer-",
-            "cancel_timer",
+            "face-seconds-4",
+            "face-seconds-03",
+            "face-idle-7x",
+            "face-idle-",
+            "face-use-",
+            "face-pick-",
+            "face-pick-07",
+            "face-pick-+7",
+            "face-drop-",
+            "camera-0",
+            "camera-A1",
+            "places-forget-network-zz",
+            "Face-use",
         ] {
             assert_eq!(action_for_id(bad), None, "{bad:?} should not map");
         }
+        assert_eq!(
+            action_for_id("face-seconds-8"),
+            Some(TrayAction::Face(FaceAction::Seconds(8)))
+        );
+        assert_eq!(
+            action_for_id("face-idle-0"),
+            Some(TrayAction::Face(FaceAction::IdleDays(0)))
+        );
+        assert_eq!(
+            action_for_id("face-pick-12"),
+            Some(TrayAction::Face(FaceAction::UseFace(12)))
+        );
+        assert_eq!(
+            action_for_id("camera-auto"),
+            Some(TrayAction::Face(FaceAction::Camera(None)))
+        );
+    }
+
+    #[test]
+    fn space_bar_is_listed_where_the_system_can_use_it() {
+        let menu = face_entries(&TrayState::default());
+        let scan_on = labels(submenu_of(&menu, "Scan On"));
+        assert_eq!(scan_on.contains(&"Space Bar"), has_space_bar());
+        assert_eq!(
+            has_space_bar(),
+            cfg!(target_os = "macos")
+                || (cfg!(target_os = "linux")
+                    && std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "x11"))
+        );
     }
 
     #[test]
@@ -787,9 +2052,9 @@ mod tests {
             has_timer: true,
             ..TrayState::default()
         };
-        assert!(!enabled(TrayAction::CancelTimer, &idle));
-        assert!(enabled(TrayAction::CancelTimer, &running));
-        assert!(enabled(TrayAction::StartTimer(5), &idle));
+        assert!(!enabled(&TrayAction::CancelTimer, &idle));
+        assert!(enabled(&TrayAction::CancelTimer, &running));
+        assert!(enabled(&TrayAction::StartTimer(5), &idle));
     }
 
     #[test]

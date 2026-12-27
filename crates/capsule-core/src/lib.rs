@@ -4,7 +4,9 @@
 
 //! Types and traits every other crate agrees on. No platform code lives here.
 
+mod face;
 mod island;
+pub use face::*;
 pub use island::*;
 
 use serde::{Deserialize, Serialize};
@@ -113,6 +115,7 @@ pub struct Settings {
     pub update_automatically: bool,
     /// Draw the faint camera lens seen in the reference photos.
     pub show_lens: bool,
+    pub face: FaceSettings,
 }
 
 impl Default for Settings {
@@ -128,6 +131,7 @@ impl Default for Settings {
             check_for_updates: true,
             update_automatically: false,
             show_lens: true,
+            face: FaceSettings::default(),
         }
     }
 }
@@ -257,6 +261,16 @@ pub enum PlatformEvent {
     Update(Option<Release>),
     /// Only after someone asked for the update.
     Updating(Updating),
+    /// What the face unlock is doing on the lock screen.
+    Face(FaceScan),
+    /// `None` when it is over, or was cancelled.
+    Enrolling(Option<Enrolling>),
+    /// A face has just unlocked the computer. Also when nothing is shown of it.
+    FaceUnlocked,
+    /// The face unlock's own state has changed, so its menu may have to.
+    FaceChanged,
+    /// Whether the edges of the screen should light up the face.
+    EdgeLight(bool),
     /// The moment the app asked to be woken at has come, or passed while the
     /// computer slept.
     Alarm,

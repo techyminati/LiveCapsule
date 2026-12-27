@@ -85,5 +85,6 @@ objc2-event-kit = { version = "0.3", default-features = false, features = [
   "EKParticipant",
   "EKTypes",
 ] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSSound"] }
 objc2-foundation = "0.3"
 serde_json.workspace = true

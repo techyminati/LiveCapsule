@@ -177,6 +177,31 @@ little without its minutes.
   "Focus". Between rounds "Break Time" and "Focus Time" pulse for 6 s, and "Focus Done" ends it. There is no
   break after the last round.
 
+## Face unlock
+
+On the lock screen the island belongs to the face unlock alone. Blue is `#3299fd`.
+
+Minimal is the default, and Small in the menu.
+
+| State | Full | Minimal |
+| --- | --- | --- |
+| Waiting | A closed, empty pill. Pointing at it scans again | The same |
+| Scanning | The pill opens into a rounded square, and the face in its four corners swings in and breathes | A padlock on the left, a small face on the right |
+| Unlocked | The corners join and spin as rings, come to rest as a circle, and a check mark draws itself. Then it closes | The padlock opens |
+| Not recognized | The face shakes, like a head that says no | The padlock shakes |
+| Not a trusted place | A crossed out location mark for three seconds | The same |
+
+Hidden shows none of it and unlocks all the same.
+
+Adding a face opens a card with a round picture from the camera, mirrored, inside a ring of ticks. It asks to look
+straight ahead first. Then every direction the head turns to fills its part of the ring, white ticks growing as it does.
+When the ring is full it turns blue, melts into one circle, and the check mark draws itself. One line below says what to
+do, and only one thing at a time. The cross at the top right ends it.
+
+In a dark room the edges of the screen light up in a warm white, on macOS, while a scan looks for a face.
+
+With reduced motion nothing swings, spins, or shakes: the states cross-fade.
+
 ## Other activities
 
 - **Charging**: when power is connected, idle or compact widens to 190 x 30 for 2.6 s. "Charging" in

@@ -44,6 +44,7 @@ mod windows_convert;
 
 pub mod alarm;
 pub mod calendar;
+pub mod chime;
 pub mod downloads;
 pub mod microphone;
 mod switch;

@@ -17,6 +17,7 @@ repository = "https://github.com/techyminati/LiveCapsule"
 [workspace.dependencies]
 capsule-core = { path = "crates/capsule-core" }
 capsule-draw = { path = "crates/capsule-draw" }
+capsule-face = { path = "crates/capsule-face" }
 capsule-ui = { path = "crates/capsule-ui" }
 capsule-platform = { path = "crates/capsule-platform" }
 capsule-window = { path = "crates/capsule-window" }
@@ -34,6 +35,10 @@ debug = "line-tables-only"
 
 # Text shaping and rasterizing are too slow unoptimized to judge animation.
 [profile.dev.package."*"]
+opt-level = 2
+
+# So is looking at every pixel of a camera's pictures.
+[profile.dev.package.capsule-face]
 opt-level = 2
 
 [profile.release]

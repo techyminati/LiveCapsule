@@ -13,6 +13,8 @@ capsule-core      types and traits everyone agrees on: NowPlaying, Island, Canva
 capsule-platform  media, battery, calendar, updates  one module per OS
 capsule-window    the transparent overlay window   one module per window system
 capsule-shell     tray menu, settings, open at login, single instance
+capsule-face      the face unlock: camera, recognition, liveness, vault, lock screen  one module per OS
+capsule-signin    the Windows credential provider, a DLL for the lock screen
 capsule-mediaremote  the macOS now-playing session, also built as a loadable library
 capsule-draw      shapes, text, glyphs, artwork, waveform (tiny-skia, cosmic-text)
 capsule-ui        presentation state, springs, scene
@@ -80,6 +82,41 @@ The system's own mute of the default input, so it holds for every app: Core Audi
 `pactl` on Linux. A Mac microphone without a mute has its input volume set to zero, and back. The island shows a
 change only after the system reports it. Quitting leaves the microphone as it is.
 
+## Face unlock
+
+`capsule-face` does it all, on one thread of its own (`engine.rs`). Nothing else calls `Lock::unlock`. Until someone
+turns it on or adds a face, none of it runs: no thread, no camera, no key.
+
+1. The system reports that the screen was locked or woke up (`lock.rs`). Any program can fake such a report, so it only
+   starts a scan. Whether the screen is locked is asked of the system itself, again right before the unlock.
+2. `camera.rs` opens the webcam, and `vision.rs` finds the face in each picture, straightens it, and turns it into an
+   embedding: a list of numbers that is close to another one of the same person.
+3. `liveness/` watches the same pictures for the outline of a phone or tablet around the face and for the flat glare
+   of glass. Either one ends the scan. With Heavy it also waits for a sign of life: a blink, a turned head, or depth
+   when the head moves.
+4. The camera goes off, the vault gives out the password, and the lock takes it. It is used once per lock, so that a
+   wrong one cannot lock the account.
+
+| | Unlocks with | Key |
+| --- | --- | --- |
+| macOS | The password, typed as key events that go to `loginwindow` alone | Keychain, after Touch ID or the password |
+| Windows | The password, over a pipe that only SYSTEM can open, to `capsule-signin` in LogonUI | DPAPI, after Windows Hello or the password |
+| Linux | `UnlockSession` of logind, no password | Secret Service or a private file, after polkit |
+
+The faces and the password are encrypted with a key that is in memory only while the vault is open. That takes a proof
+of who the person is, once per start of the app and again after the chosen number of days without an unlock. Pictures
+are never written down, and nothing about a face is logged.
+
+`places.rs` can limit it to trusted Wi-Fi networks and locations. While it does not know where it is, such as right
+after waking up, it does not unlock.
+
+The pill shows up on the lock screen on macOS only, in a space above it, and only while the face unlock has something to
+show there: never a song or a meeting. Windows and Linux do not let a window do that, so there the animation plays on
+the desktop once it is unlocked.
+
+Other programs of the same account can read the screen and press keys already, so they are not what this guards
+against. Someone at the keyboard is, and so is a copy of the disk.
+
 ## Going online
 
 Album covers, calendar links, and the update check use the system's `curl`, over `https` only. The calendar
@@ -95,7 +132,8 @@ When someone clicks Update, or unasked with Update Automatically, `capsule-platf
    `https` and the GitHub account, because the releases are not signed.
 3. Unpacks the archive with the system's own tool, and runs the new executable with `--version`. One that does not
    start here, or is another version, ends the update.
-4. Renames the running copy out of the way and the new one into its place, and back if that fails. A packaged app is
+4. Renames the running copy out of the way and the new one into its place, and back if that fails. On Windows
+   `capsule_signin.dll` follows it. A packaged app is
    replaced by `apt-get` or `pacman` through `pkexec`.
 5. Starts the new copy with `--updated`, which waits up to 15 s for the old one's lock. On Linux the new program
    takes over the process, because systemd would stop a child together with its parent.
@@ -113,7 +151,8 @@ already runs, and Linux sets a `timerfd` on the wall clock. Both notice a moment
 slept.
 
 Unasked, a version is installed only if this copy can replace itself without a password, at most once a day for
-each version, and when a restart would lose nothing. If something starts while it downloads, the restart waits.
+each version, and when a restart would lose nothing. With the face unlock on it never is, because the person has to
+prove who they are after each start. If something starts while it downloads, the restart waits.
 Nothing opens when it fails.
 
 ## Idle cost

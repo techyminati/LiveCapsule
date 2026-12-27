@@ -7,6 +7,8 @@
 
 //! Connects the platform backends, the tray menu, and the island.
 
+mod face;
+
 use capsule_core::*;
 use capsule_platform::{alarm, calendar, downloads, microphone, updates, Switch};
 use capsule_shell::{
@@ -17,6 +19,7 @@ use capsule_shell::{
     tray::{Focus, Tray, TrayAction, TrayState},
 };
 use capsule_ui::{Action, IslandView};
+use face::FaceUnlock;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{
@@ -45,6 +48,11 @@ struct App {
     /// On while the microphone is muted.
     microphone: Switch,
     settings: Settings,
+    face: FaceUnlock,
+    /// What the face unlock shows on the lock screen.
+    scan: FaceScan,
+    /// The edges of the screen are lit for it.
+    edge_light: bool,
     /// A newer version, once one is known.
     release: Option<Release>,
     /// The newer version is on its way, and whether nobody asked for it.
@@ -110,10 +118,11 @@ impl App {
                 waker();
             }
         });
-        let tray = Tray::new(tray_state, on_action)
+        let tray = Tray::new(tray_state.clone(), on_action)
             .map_err(|error| log::warn!("no tray icon: {error}"))
             .ok();
 
+        let face = FaceUnlock::new(events.clone(), settings.face);
         let record = reminder::load();
         let now = Instant::now();
         let mut view = IslandView::new(settings, motion::reduced(), now);
@@ -130,6 +139,9 @@ impl App {
             downloads,
             microphone,
             settings,
+            face,
+            scan: FaceScan::Hidden,
+            edge_light: false,
             release: None,
             updating: None,
             installed: None,
@@ -162,6 +174,14 @@ impl App {
             Some(Action::Reveal(path)) => open::reveal(&path),
             Some(Action::Update) => {
                 self.update(now);
+                Ok(())
+            }
+            Some(Action::ScanFace) => {
+                self.face.scan(&self.settings.face);
+                Ok(())
+            }
+            Some(Action::CancelEnrolling) => {
+                self.face.cancel_enrolling();
                 Ok(())
             }
             None => Ok(()),
@@ -243,7 +263,7 @@ impl App {
             files: self.view.has_files(),
             download: self.view.has_downloads(),
             meeting: self.view.meeting_close(now),
-            card: self.view.has_card(),
+            card: self.view.has_card() || self.face.is_busy(),
         }
     }
 
@@ -256,11 +276,14 @@ impl App {
         if let Some(version) = release.filter(|_| self.settings.check_for_updates) {
             self.note_reminded(&version, &time);
             self.record.settle(&time);
+            // After a restart the person has to prove who they are again, so
+            // that only happens when they ask for it.
+            let alone = !self.settings.face.enabled;
             let unasked = self.record.takes_care(
                 &self.settings,
                 &version,
-                self.installed.is_some(),
-                || *self.unattended.get_or_insert_with(updates::installs_itself),
+                alone && self.installed.is_some(),
+                || alone && *self.unattended.get_or_insert_with(updates::installs_itself),
                 &time,
             );
             if unasked || self.updating.is_some() {
@@ -334,6 +357,18 @@ impl App {
                 self.view.set_release(release, now);
             }
             PlatformEvent::Updating(step) => return self.updating(step, now),
+            PlatformEvent::Face(scan) => {
+                self.scan = scan;
+                self.view.set_face(scan, self.settings.face.style, now);
+            }
+            PlatformEvent::Enrolling(enrolling) => self.view.set_enrolling(enrolling, now),
+            PlatformEvent::EdgeLight(on) => self.edge_light = on,
+            PlatformEvent::FaceUnlocked => self.face.unlocked(&self.settings.face),
+            PlatformEvent::FaceChanged => {
+                let mut settings = self.settings.face;
+                self.face.follow(&mut settings);
+                self.change_face(settings, now);
+            }
             // `wake` looks at the time after every event.
             PlatformEvent::Alarm => {}
         }
@@ -406,6 +441,11 @@ impl App {
                 }
                 self.tray_state.open_at_login = autostart::is_enabled();
             }
+            TrayAction::Face(action) => {
+                let mut settings = self.settings.face;
+                self.face.act(action, &mut settings);
+                self.change_face(settings, now);
+            }
             TrayAction::Quit => return Flow::Exit,
         }
         Flow::Continue
@@ -417,8 +457,15 @@ impl App {
         self.tray_state.has_files = self.view.has_files();
         self.tray_state.can_join = self.view.can_join();
         self.tray_state.has_update = self.release.is_some() && self.updating.is_none();
+        self.tray_state.face = self.face.state(&self.settings.face);
         if let Some(tray) = &mut self.tray {
-            tray.update(self.tray_state);
+            tray.update(self.tray_state.clone());
+        }
+    }
+
+    fn change_face(&mut self, face: FaceSettings, now: Instant) {
+        if face != self.settings.face {
+            self.change(now, |settings| settings.face = face);
         }
     }
 
@@ -445,6 +492,7 @@ impl Island for App {
             }
         }
         self.follow_update(now);
+        self.face.look_for_cameras(&self.settings.face, now);
         self.update_tray();
         Flow::Continue
     }
@@ -477,6 +525,10 @@ impl Island for App {
         Placement {
             display: self.settings.display,
             watch_fullscreen: self.settings.hide_in_fullscreen,
+            // Only the face unlock belongs there: not a song, and not a meeting.
+            above_lock_screen: self.settings.face.style != FaceStyle::Hidden
+                && self.scan != FaceScan::Hidden,
+            edge_light: self.edge_light,
         }
     }
 
@@ -532,6 +584,11 @@ fn set_calendar_link() {
 fn set_calendar_link() {}
 
 fn main() -> ExitCode {
+    // Installs or removes the sign-in part, as an administrator.
+    #[cfg(windows)]
+    if let Some(code) = capsule_face::setup_command() {
+        return ExitCode::from(code);
+    }
     let option = std::env::args().nth(1).unwrap_or_default();
     if option == "--version" || option == "-V" {
         println!("LiveCapsule {}", env!("CARGO_PKG_VERSION"));
