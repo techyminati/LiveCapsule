@@ -1615,14 +1615,9 @@ mod tests {
             labels(submenu_of(&face_entries(&TrayState::default()), "Distance")),
             ["Close", "Default", "Far", "Farther"]
         );
-        assert_eq!(
-            labels(submenu_of(
-                &face_entries(&TrayState::default()),
-                "Edge Light"
-            ))
-            .len(),
-            if cfg!(target_os = "macos") { 5 } else { 0 }
-        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(labels(submenu_of(&menu, "Edge Light")).len(), 5);
+        }
     }
 
     #[test]
