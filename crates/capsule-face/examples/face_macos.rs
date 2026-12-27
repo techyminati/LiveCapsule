@@ -23,7 +23,7 @@ mod mac {
 
     const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>dev.livecapsule.facetest</string>
+<key>CFBundleIdentifier</key><string>com.techyminati.livecapsule.facetest</string>
 <key>CFBundleName</key><string>face_macos</string>
 <key>NSCameraUsageDescription</key><string>Tests the face unlock's camera.</string>
 <key>NSCameraUseContinuityCameraDeviceType</key><true/>

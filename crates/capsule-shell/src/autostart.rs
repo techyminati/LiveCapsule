@@ -11,7 +11,9 @@ mod imp {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    const LABEL: &str = "dev.livecapsule.desktop";
+    const LABEL: &str = "com.techyminati.livecapsule";
+    /// Up to version 1.4.
+    const FORMER: &str = "dev.livecapsule.desktop";
 
     pub fn is_enabled() -> bool {
         crate::paths::home().is_some_and(|home| agent_path(&home).exists())
@@ -35,10 +37,39 @@ mod imp {
         fs::write(&path, plist(exe)).map_err(|e| e.to_string())
     }
 
+    /// Gives the agent of a version that had another id the one of today.
+    pub fn rename() {
+        let Some(home) = crate::paths::home() else {
+            return;
+        };
+        if let Err(error) = rename_agent(&home) {
+            log::warn!("could not rename the login item: {error}");
+        }
+    }
+
+    fn rename_agent(home: &Path) -> std::io::Result<()> {
+        let former = agent(home, FORMER);
+        let text = match fs::read_to_string(&former) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            text => text?,
+        };
+        let path = agent_path(home);
+        if !path.exists() {
+            // It starts the same copy of the app, which may not be this one.
+            let label = |id| format!("<string>{id}</string>");
+            fs::write(&path, text.replace(&label(FORMER), &label(LABEL)))?;
+        }
+        fs::remove_file(&former)
+    }
+
+    fn agent(home: &Path, id: &str) -> PathBuf {
+        home.join("Library/LaunchAgents")
+            .join(format!("{id}.plist"))
+    }
+
     /// The launch agent file for this person.
     pub fn agent_path(home: &Path) -> PathBuf {
-        home.join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist"))
+        agent(home, LABEL)
     }
 
     /// The executable is used as-is, including when it lives inside an app
@@ -89,7 +120,7 @@ mod imp {
                 "<string>/Applications/Live &amp; &lt;Capsule&gt;.app/Contents/MacOS/livecapsule</string>"
             ));
             assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
-            assert!(text.contains("<string>dev.livecapsule.desktop</string>"));
+            assert!(text.contains("<string>com.techyminati.livecapsule</string>"));
         }
 
         #[test]
@@ -97,8 +128,29 @@ mod imp {
             let path = agent_path(Path::new("/Users/someone"));
             assert_eq!(
                 path,
-                Path::new("/Users/someone/Library/LaunchAgents/dev.livecapsule.desktop.plist")
+                Path::new("/Users/someone/Library/LaunchAgents/com.techyminati.livecapsule.plist")
             );
+        }
+
+        #[test]
+        fn the_agent_of_an_older_version_gets_the_new_name() {
+            let home = crate::paths::test_dir("agent");
+            let (former, new) = (agent(&home, FORMER), agent_path(&home));
+            // There may be none.
+            rename_agent(&home).expect("nothing to do");
+            assert!(!new.exists());
+            fs::create_dir_all(new.parent().expect("folder")).expect("create");
+            let exe = "/Applications/LiveCapsule.app/Contents/MacOS/livecapsule";
+            fs::write(&former, plist(exe).replace(LABEL, FORMER)).expect("write");
+            rename_agent(&home).expect("rename");
+            assert!(!former.exists());
+            assert_eq!(fs::read_to_string(&new).expect("read"), plist(exe));
+            // One that is there already stays as it is.
+            fs::write(&former, "old").expect("write");
+            rename_agent(&home).expect("rename");
+            assert!(!former.exists());
+            assert_eq!(fs::read_to_string(&new).expect("read"), plist(exe));
+            let _ = fs::remove_dir_all(&home);
         }
     }
 }
@@ -330,4 +382,6 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use imp::rename;
 pub use imp::{is_enabled, set_enabled};

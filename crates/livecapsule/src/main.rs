@@ -616,6 +616,8 @@ fn main() -> ExitCode {
     if updated {
         updates::clean_up();
     }
+    #[cfg(target_os = "macos")]
+    autostart::rename();
     match capsule_window::run(Box::new(move |waker| App::build(waker, updated))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

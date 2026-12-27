@@ -324,7 +324,7 @@ impl Capture {
         });
         // SAFETY: plain NSObject initializer.
         let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
-        let queue = DispatchQueue::new("dev.livecapsule.camera", None);
+        let queue = DispatchQueue::new("com.techyminati.livecapsule.camera", None);
         // SAFETY: plain initializers; the delegate implements the protocol and
         // is called on a serial queue.
         let (session, output) = unsafe {
