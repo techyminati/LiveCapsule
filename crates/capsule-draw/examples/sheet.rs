@@ -143,7 +143,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ts = Transform::from_scale(2.0, 2.0).post_translate(20.0, 1060.0);
     bar(c, Rect::new(0.0, 0.0, 540.0, 160.0), Color::BLACK, ts);
     glyph::draw(c, Glyph::Play, (30.0, 30.0), 1.0, gray(0xdc), ts);
-    glyph::draw(c, Glyph::MusicNote, (70.0, 30.0), 1.0, gray(0x8e), ts);
     let fallback = "Fallback: 音楽 한글 العربية שלום 🎵🔥 é";
     let white = style(14.5, 700, Color::WHITE);
     text.draw(c, fallback, &white, 100.0, 30.0, None, ts);

@@ -78,8 +78,15 @@ Coordinates are from the card's top-left corner.
 - Play and pause replace each other like SF Symbols do: the old one shrinks and fades as the new one grows, 220 ms.
 - Progress grows to 8 tall on hover, fill goes to `#fff`, and dragging scrubs when `canSeek`.
 - Long titles fade out at the right edge and scroll once on expand. They are never cut with an ellipsis.
-- Missing duration: hide the times, show a full-width dim track. Missing artwork: a neutral `#1c1c1e`
-  tile with a music-note glyph.
+- Missing duration: hide the times, show a full-width dim track. Missing artwork: a dark
+  gray tile with a music note.
+
+## Pictures
+
+Things you own look like things: headphones, earbuds, a speaker, a folder, a page, the shelf's tray, a calendar
+page, and the cover of a song without one are small shaded pictures in `capsule-draw/assets/pictures`, 192 px
+WebP without loss, lit from above. Controls and states stay flat glyphs drawn in code, in one color, so they
+read as something to press or a value. The calendar page has the day of the meeting drawn on it.
 
 ## Lens
 
@@ -101,9 +108,9 @@ have their centers at 36 and 90, 14 from the edge, and Join sits 18 from the oth
 
 ## Meetings
 
-- **Alert**: 6 s, ten minutes before the start and again at the start. A calendar glyph in `#0a84ff`, the title,
+- **Alert**: 6 s, ten minutes before the start and again at the start. A calendar page with the day on it, the title,
   and "in 10 min" or "Now".
-- **Compact**: when there is no music and no timer, the glyph on the left and "8m" or "Now" on the right,
+- **Compact**: when there is no music and no timer, the page on the left and "8m" or "Now" on the right,
   until five minutes after the start.
 - **Card**: a short card with the title, when it starts, and a green Join button (`#30d158`, black text) if the event
   has a link to a known video call service. Joining puts the meeting away.
@@ -139,15 +146,15 @@ little without its minutes.
 - **Taking**: a press that travels 4 px drags the files out as copies. They leave the shelf once another app has
   taken them. A click opens a document. Under the pointer a 20 px button at the corner takes a stack off.
 - **Closing**: 1.6 s after a drop, or when the pointer leaves. Opened from the menu it waits 20 s for the pointer.
-- **Compact**: a tray and the number of files, in white. A sixth drop says "Shelf Full".
+- **Compact**: a tray and the number of files. A sixth drop says "Shelf Full".
 
 ## Sound, privacy, and timers
 
 - **Volume**: on change, 190 x 30 for 1.4 s after the last change. A speaker glyph on the left (waves follow
   the level, a slash when muted) and a 90 x 5.5 level bar on the right, white on `rgba(255,255,255,.12)`,
   gray while muted. The bar follows the value with a short spring, not in jumps. The first reading never alerts.
-- **Output connected**: when the output changes to headphones or a wireless device, for 2.6 s: a headphones or
-  speaker glyph, the device name (fades out if long), and "Connected" in `#8e8e93`, or the battery if the
+- **Output connected**: when the output changes to headphones or a wireless device, for 2.6 s: a picture of
+  headphones, earbuds or a speaker, the device name (fades out if long), and "Connected" in `#8e8e93`, or the battery if the
   device reports one, red at 20% and below. A reading that comes late joins the alert. Going back to the built-in
   speakers shows nothing. The pill widens up to 250 for the name; beside a housing a name that does not fit is
   left out. Volume alerts wait 800 ms after a change of output, because the new device brings its own level.

@@ -16,14 +16,10 @@ pub enum Glyph {
     Previous,
     /// 30 x 17
     Next,
-    /// 16 x 20
-    MusicNote,
     /// 25 x 12, filled to `percent` (0 to 100)
     Battery { percent: u8 },
     /// 18 x 16, with up to three sound waves, struck through when muted
     Speaker { waves: u8, muted: bool },
-    /// 18 x 17
-    Headphones,
     /// 14 x 14, a diagonal cross
     Xmark,
     /// 16 x 16, the `fraction` (0 to 1) of a countdown that remains, over a
@@ -31,20 +27,12 @@ pub enum Glyph {
     Ring { fraction: f32 },
     /// 24 x 24, a thinner ring with room inside for two digits
     Dial { fraction: f32 },
-    /// 16 x 16, a calendar page
-    Calendar,
     /// 11 x 16, struck through when muted
     Microphone { muted: bool },
     /// 10 x 12
     ArrowDown,
-    /// 17 x 14, an open tray
-    Tray,
     /// 16 x 16, a check mark in a filled circle
     Check,
-    /// 34 x 42, a page with a folded corner
-    Page,
-    /// 42 x 34
-    Folder,
 }
 
 /// Draws a glyph centered on `center` at its natural size times `scale`.
@@ -78,7 +66,6 @@ pub fn draw(
             triangle(&mut pb, 15.0, -0.9, 8.8, 1.7);
             triangle(&mut pb, 0.3, -15.6, 8.8, 1.7);
         }
-        Glyph::MusicNote => note(&mut pb),
         Glyph::Battery { percent } => {
             battery(canvas, percent, color, ts);
             return;
@@ -87,20 +74,12 @@ pub fn draw(
             speaker(canvas, waves, muted, color, ts);
             return;
         }
-        Glyph::Headphones => {
-            headphones(canvas, color, ts);
-            return;
-        }
         Glyph::Xmark => {
             for x in [-5.6, 5.6] {
                 pb.move_to(x, -5.6);
                 pb.line_to(-x, 5.6);
             }
             stroke(canvas, pb, 2.6, color, ts);
-            return;
-        }
-        Glyph::Calendar => {
-            calendar(canvas, color, ts);
             return;
         }
         Glyph::Ring { fraction } => {
@@ -124,10 +103,6 @@ pub fn draw(
             stroke(canvas, pb, 2.0, color, ts);
             return;
         }
-        Glyph::Tray => {
-            tray(canvas, color, ts);
-            return;
-        }
         Glyph::Check => {
             let mut disc = PathBuilder::new();
             disc.push_circle(0.0, 0.0, 8.0);
@@ -138,14 +113,6 @@ pub fn draw(
             pb.line_to(-0.9, 2.9);
             pb.line_to(3.5, -2.9);
             stroke(canvas, pb, 1.9, Color::BLACK, ts);
-            return;
-        }
-        Glyph::Page => {
-            page(canvas, color, ts);
-            return;
-        }
-        Glyph::Folder => {
-            folder(canvas, color, ts);
             return;
         }
     }
@@ -177,21 +144,6 @@ fn triangle(pb: &mut PathBuilder, base: f32, tip: f32, half: f32, round: f32) {
         }
         pb.quad_to(p.0, p.1, b.0, b.1);
     }
-    pb.close();
-}
-
-/// An eighth note. Every part winds clockwise so the overlaps stay filled.
-fn note(pb: &mut PathBuilder) {
-    if let Some(head) = tiny_skia::Rect::from_ltrb(-7.5, 2.0, 1.8, 10.0) {
-        pb.push_oval(head);
-    }
-    pb.move_to(-0.4, -9.0);
-    pb.quad_to(-0.4, -10.2, 0.8, -10.0);
-    pb.cubic_to(2.0, -6.0, 8.0, -5.5, 7.6, 0.5);
-    pb.quad_to(7.4, 2.6, 6.2, 3.6);
-    pb.cubic_to(7.0, -1.0, 4.5, -3.0, 1.8, -3.6);
-    pb.line_to(1.8, 6.0);
-    pb.line_to(-0.4, 6.0);
     pb.close();
 }
 
@@ -286,45 +238,6 @@ fn speaker(canvas: &mut PixmapMut, waves: u8, muted: bool, color: Color, ts: Tra
     }
 }
 
-fn headphones(canvas: &mut PixmapMut, color: Color, ts: Transform) {
-    let mut band = PathBuilder::new();
-    arc(&mut band, (0.0, 0.4), 7.8, 160.0, 220.0);
-    stroke(canvas, band, 1.7, color, ts);
-    for x in [-8.6, 4.2] {
-        let cup = Rect::new(x, 0.6, 4.4, 7.8);
-        if let Some(path) = shape::continuous_rect(cup, 1.8) {
-            shape::fill(canvas, &path, color, ts);
-        }
-    }
-}
-
-fn calendar(canvas: &mut PixmapMut, color: Color, ts: Transform) {
-    let page = Rect::new(-6.9, -5.9, 13.8, 13.0);
-    if let Some(path) = shape::continuous_rect(page, 3.4) {
-        let mut paint = Paint::default();
-        paint.set_color(color);
-        let line = Stroke {
-            width: 1.7,
-            ..Stroke::default()
-        };
-        canvas.stroke_path(&path, &paint, &line, ts, None);
-    }
-    let head = Rect::new(-6.4, -5.4, 12.8, 3.9);
-    if let Some(path) = shape::continuous_rect(head, 1.6) {
-        shape::fill(canvas, &path, color, ts);
-    }
-    for x in [-3.6, 3.6] {
-        let mut pb = PathBuilder::new();
-        pb.move_to(x, -7.6);
-        pb.line_to(x, -5.0);
-        stroke(canvas, pb, 1.7, color, ts);
-    }
-    let day = Rect::new(0.9, 1.6, 3.2, 3.2);
-    if let Some(path) = shape::continuous_rect(day, 0.9) {
-        shape::fill(canvas, &path, color, ts);
-    }
-}
-
 fn ring(
     canvas: &mut PixmapMut,
     fraction: f32,
@@ -362,85 +275,6 @@ fn microphone(canvas: &mut PixmapMut, muted: bool, color: Color, ts: Transform) 
             slash.move_to(-5.6, -6.8);
             slash.line_to(5.6, 6.8);
             stroke(canvas, slash, width, color, ts);
-        }
-    }
-}
-
-fn tray(canvas: &mut PixmapMut, color: Color, ts: Transform) {
-    let mut outline = PathBuilder::new();
-    outline.move_to(-7.6, 0.6);
-    outline.line_to(-5.2, -5.0);
-    outline.quad_to(-4.8, -6.0, -3.8, -6.0);
-    outline.line_to(3.8, -6.0);
-    outline.quad_to(4.8, -6.0, 5.2, -5.0);
-    outline.line_to(7.6, 0.6);
-    stroke(canvas, outline, 1.6, color, ts);
-    // The front, with the notch that makes it a tray.
-    let mut front = PathBuilder::new();
-    front.move_to(-7.6, 0.6);
-    front.line_to(-3.1, 0.6);
-    front.quad_to(-2.6, 3.0, 0.0, 3.0);
-    front.quad_to(2.6, 3.0, 3.1, 0.6);
-    front.line_to(7.6, 0.6);
-    front.line_to(7.6, 4.4);
-    front.quad_to(7.6, 6.2, 5.8, 6.2);
-    front.line_to(-5.8, 6.2);
-    front.quad_to(-7.6, 6.2, -7.6, 4.4);
-    front.close();
-    if let Some(path) = front.clone().finish() {
-        shape::fill(canvas, &path, color, ts);
-    }
-    stroke(canvas, front, 1.6, color, ts);
-}
-
-/// Darker, for the parts of a page or folder that lie behind.
-fn shaded(color: Color, by: f32) -> Color {
-    Color::from_rgba(
-        color.red() * by,
-        color.green() * by,
-        color.blue() * by,
-        color.alpha(),
-    )
-    .unwrap_or(color)
-}
-
-fn page(canvas: &mut PixmapMut, color: Color, ts: Transform) {
-    const FOLD: f32 = 10.0;
-    let (x, y, round) = (17.0, 21.0, 4.0);
-    let mut sheet = PathBuilder::new();
-    sheet.move_to(-x + round, -y);
-    sheet.line_to(x - FOLD, -y);
-    sheet.line_to(x, -y + FOLD);
-    sheet.line_to(x, y - round);
-    sheet.quad_to(x, y, x - round, y);
-    sheet.line_to(-x + round, y);
-    sheet.quad_to(-x, y, -x, y - round);
-    sheet.line_to(-x, -y + round);
-    sheet.quad_to(-x, -y, -x + round, -y);
-    sheet.close();
-    if let Some(path) = sheet.finish() {
-        shape::fill(canvas, &path, color, ts);
-    }
-    let mut fold = PathBuilder::new();
-    fold.move_to(x - FOLD, -y);
-    fold.line_to(x, -y + FOLD);
-    fold.line_to(x - FOLD + 2.5, -y + FOLD);
-    fold.quad_to(x - FOLD, -y + FOLD, x - FOLD, -y + FOLD - 2.5);
-    fold.close();
-    if let Some(path) = fold.finish() {
-        shape::fill(canvas, &path, shaded(color, 0.72), ts);
-    }
-}
-
-fn folder(canvas: &mut PixmapMut, color: Color, ts: Transform) {
-    let back = shaded(color, 0.78);
-    for (rect, radius, color) in [
-        (Rect::new(-21.0, -17.0, 18.0, 12.0), 4.0, back),
-        (Rect::new(-21.0, -13.0, 42.0, 28.0), 4.5, back),
-        (Rect::new(-21.0, -8.5, 42.0, 25.5), 4.5, color),
-    ] {
-        if let Some(path) = shape::continuous_rect(rect, radius) {
-            shape::fill(canvas, &path, color, ts);
         }
     }
 }
