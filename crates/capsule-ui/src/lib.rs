@@ -166,6 +166,9 @@ pub struct IslandView {
     update: Option<Download>,
     tiles: Vec<Tile>,
     dropping: bool,
+    /// Something on show reads differently than when it was last drawn, which
+    /// takes a frame even if nothing moves.
+    stale: bool,
     /// Whether the music plays and the timer runs, as last drawn.
     going: (bool, bool),
     done_since: Instant,
@@ -235,6 +238,7 @@ impl IslandView {
             update: None,
             tiles: Vec::new(),
             dropping: false,
+            stale: false,
             going: (false, false),
             done_since: now,
             pointer: None,
@@ -256,6 +260,8 @@ impl IslandView {
         if let Some(next) = &media {
             self.show(next, now);
         }
+        // Players repeat themselves.
+        self.stale |= self.model.media != media;
         self.model.set_media(media, now);
         self.sync(now);
     }
@@ -327,7 +333,7 @@ impl IslandView {
     pub fn set_power(&mut self, power: Option<PowerState>, now: Instant) {
         self.step(now);
         self.model.set_power(power, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn set_volume(&mut self, volume: Option<Volume>, now: Instant) {
@@ -338,19 +344,19 @@ impl IslandView {
             self.level = Spring::new(f32::from(old.percent));
         }
         self.model.set_volume(volume, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn set_output(&mut self, output: Option<AudioOutput>, now: Instant) {
         self.step(now);
         self.model.set_output(output, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn set_privacy(&mut self, privacy: Privacy, now: Instant) {
         self.step(now);
         self.model.set_privacy(privacy);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Call with the wall clock before anything else on each event.
@@ -361,7 +367,7 @@ impl IslandView {
     pub fn set_meeting(&mut self, meeting: Option<Meeting>, now: Instant) {
         self.step(now);
         self.model.set_meeting(meeting, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// True while a meeting that can be joined is on show.
@@ -384,7 +390,7 @@ impl IslandView {
         }
         self.reminding &= release.is_some();
         self.model.set_release(release);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Shows that there is a newer version, now or as soon as the island can
@@ -446,20 +452,20 @@ impl IslandView {
         self.step(now);
         self.version = version.into();
         self.model.set_updated(now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn update_failed(&mut self, now: Instant) {
         self.set_updating(None, now);
         self.model.update_failed(now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Whether the microphone is muted; `None` when it cannot be.
     pub fn set_microphone(&mut self, muted: Option<bool>, now: Instant) {
         self.step(now);
         self.model.set_microphone(muted, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Asks for the opposite of what the microphone is now. The island changes
@@ -493,7 +499,7 @@ impl IslandView {
             };
         }
         self.model.set_downloads(downloads);
-        self.sync(now);
+        self.refresh(now);
     }
 
     pub fn set_downloaded(&mut self, file: Downloaded, now: Instant) {
@@ -503,7 +509,7 @@ impl IslandView {
             opens: files::is_document(&file.path),
         };
         self.model.set_downloaded(file, now);
-        self.sync(now);
+        self.refresh(now);
     }
 
     /// Files that are dragged onto the island, or that it gave away.
@@ -672,6 +678,7 @@ impl IslandView {
     pub fn draw(&mut self, canvas: &mut Canvas<'_>, now: Instant) {
         self.step(now);
         self.sync(now);
+        self.stale = false;
         if self.face.owns() {
             return self.face.draw(canvas, now);
         }
@@ -802,6 +809,9 @@ impl IslandView {
                 None => NextFrame::Idle,
             };
         }
+        if self.stale && !self.hidden {
+            return NextFrame::Now;
+        }
         let presentation = self.model.presentation();
         let mut next = self.model.next_deadline(now);
         let mut at = |time: Instant| next = Some(next.map_or(time, |n| n.min(time)));
@@ -916,6 +926,12 @@ impl IslandView {
     }
 
     /// Points every animation at what the model now says.
+    /// `sync` after news, which may change what is on show without moving it.
+    fn refresh(&mut self, now: Instant) {
+        self.stale = true;
+        self.sync(now);
+    }
+
     fn sync(&mut self, now: Instant) {
         if self.reminding && !self.off() && self.model.announce(now) {
             self.reminding = false;
@@ -932,14 +948,18 @@ impl IslandView {
         }
         let visible = !self.hidden && presentation.shows_music();
         if let Some(meeting) = self.model.meeting() {
-            self.minutes = self.model.meeting_minutes(now);
+            let minutes = self.model.meeting_minutes(now);
+            self.stale |= minutes != self.minutes;
+            self.minutes = minutes;
             if self.meeting.as_ref() != Some(meeting) {
                 self.meeting = Some(meeting.clone());
             }
         }
         if let Some(timer) = self.model.timer {
+            let seconds = timer.seconds(now);
+            self.stale |= seconds != self.countdown.seconds;
             self.countdown = scene::Countdown {
-                seconds: timer.seconds(now),
+                seconds,
                 fraction: timer.fraction(now),
                 paused: timer.paused(),
                 phase: timer.phase,
@@ -2255,6 +2275,36 @@ mod tests {
     }
 
     #[test]
+    fn news_is_drawn_once_even_if_nothing_moves() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let volume = |muted| Some(Volume { percent: 40, muted });
+        view.set_volume(volume(false), now);
+        view.set_volume(
+            Some(Volume {
+                percent: 50,
+                muted: false,
+            }),
+            now,
+        );
+        view.set_volume(volume(false), now);
+        let now = run(&mut view, now, 1000);
+        assert_eq!(view.alert, Some(Alert::Volume));
+        assert_ne!(view.next_frame(now), NextFrame::Now);
+        view.set_volume(volume(true), now);
+        assert_eq!(view.next_frame(now), NextFrame::Now);
+        let now = run(&mut view, now, 16);
+        assert_ne!(view.next_frame(now), NextFrame::Now);
+
+        // What cannot be seen is not drawn.
+        view.set_covered(true, now);
+        view.set_downloads(vec![download(45, Some(100))], now);
+        let now = run(&mut view, now, 3000);
+        view.set_downloads(vec![download(46, Some(100))], now);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+    }
+
+    #[test]
     fn a_download_counts_up_and_offers_the_file() {
         let now = Instant::now();
         let mut view = view(now);
@@ -2266,6 +2316,11 @@ mod tests {
         assert_eq!(view.loading.fraction, None);
         assert_eq!(view.loading.amount, "5.0 MB");
         let now = run(&mut view, now, 2000);
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        // Nothing moves when only the number changes, but it has to be drawn.
+        view.set_downloads(vec![download(5_500_000, None)], now);
+        assert_eq!(view.next_frame(now), NextFrame::Now);
+        let now = run(&mut view, now, 100);
         assert_eq!(view.next_frame(now), NextFrame::Idle);
         click(&mut view, 210.0, 20.0, now);
         assert_eq!(
