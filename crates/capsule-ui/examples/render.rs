@@ -254,6 +254,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
                 url: String::new(),
             };
             view.set_release(Some(release), start);
+            view.remind(start);
         }
         "updating" => view.set_updating(Some(0.64), start),
         "updated" => view.set_updated("1.3.0", start),
