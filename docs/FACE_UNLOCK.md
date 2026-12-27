@@ -47,8 +47,9 @@ If it doesn't work, open the Face Unlock menu. Its first line says what is missi
 - **Input Monitoring**: only for scanning when you press the space bar.
 - **Location Services**: only for trusted places, as macOS gives out the name of the Wi-Fi network only with it.
 
-The app is ad-hoc signed, so to macOS each version is a new app. After an update you may have to switch Accessibility off
-and on again, and allow the keychain once more.
+From version 1.5 on, updates keep all of this. The update from an older version asks once more, see
+[Updates](UPDATES.md#permissions-on-a-mac). If something is missing when LiveCapsule starts, it asks for it right away, as
+nobody can answer on the lock screen. The first line of the Face Unlock menu also says what's missing.
 
 ## Windows
 

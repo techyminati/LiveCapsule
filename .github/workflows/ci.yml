@@ -10,6 +10,11 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -199,7 +204,17 @@ jobs:
         if: matrix.kind == 'macos'
         env:
           VERSION: ${{ steps.version.outputs.value }}
+          # From scripts/signing-certificate.sh. Not there for pull requests
+          # from forks, whose builds are signed ad hoc.
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
+          if [ -n "$CERTIFICATE" ]; then
+            export LIVECAPSULE_SIGNING="$RUNNER_TEMP/signing"
+            mkdir -p "$LIVECAPSULE_SIGNING"
+            printf %s "$CERTIFICATE" | base64 --decode > "$LIVECAPSULE_SIGNING/certificate.p12"
+            printf %s "$CERTIFICATE_PASSWORD" > "$LIVECAPSULE_SIGNING/password"
+          fi
           rm -rf dist
           mkdir -p dist/app
           lipo -create -output dist/livecapsule \
@@ -216,6 +231,7 @@ jobs:
           # The disk image is for people, the zip for the app's own updates.
           scripts/bundle-dmg.sh dist/app/LiveCapsule.app "$VERSION" dist
           rm -rf dist/app dist/livecapsule dist/libcapsule_mediaremote.dylib
+          rm -rf "$RUNNER_TEMP/signing"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

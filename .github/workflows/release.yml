@@ -30,6 +30,16 @@ jobs:
             echo "::error::The tag is $TAG, but Cargo.toml says $version. Change one of them."
             exit 1
           fi
+      # Without it the update would take the camera, Accessibility and the
+      # keychain from everyone on a Mac.
+      - name: Look for the Mac's signing certificate
+        env:
+          FOUND: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+        run: |
+          if [ "$FOUND" != true ]; then
+            echo "::error::There is no signing certificate. Run scripts/signing-certificate.sh on a Mac, then run this again."
+            exit 1
+          fi
       - name: Write the changelog
         # Unlike the default, this one stops when the first command of a pipe fails.
         shell: bash
@@ -47,6 +57,9 @@ jobs:
   ci:
     needs: version
     uses: ./.github/workflows/ci.yml
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
 
   release:
     name: publish the release

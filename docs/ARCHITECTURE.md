@@ -129,7 +129,8 @@ When someone clicks Update, or unasked with Update Automatically, `capsule-platf
 
 1. Downloads the release's file for this system and `SHA256SUMS`, next to what it will replace.
 2. Compares the checksum. It guards against a damaged download. Trust in where the file comes from rests on
-   `https` and the GitHub account, because the releases are not signed.
+   `https` and the GitHub account. On macOS the new app also has to meet the running one's designated requirement,
+   which names the bundle id and our certificate. That is also what macOS ties permissions and keychain items to.
 3. Unpacks the archive with the system's own tool, and runs the new executable with `--version`. One that does not
    start here, or is another version, ends the update.
 4. Renames the running copy out of the way and the new one into its place, and back if that fails. On Windows

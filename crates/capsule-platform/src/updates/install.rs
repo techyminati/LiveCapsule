@@ -5,7 +5,8 @@
 //! Replaces this copy of the app with a newer release, once someone asks.
 //!
 //! The old copy stays in place until the new one has arrived whole, matches
-//! its checksum, and has shown that it runs on this computer.
+//! its checksum, and has shown that it runs on this computer. On macOS it also
+//! has to be signed like the old one, or it would lose what the person allowed.
 
 use super::RELEASES;
 use crate::curl;
@@ -141,6 +142,9 @@ fn replace(
     fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
     unpack(&file, &unpacked)?;
     let new = unpacked.join(inside(&archive));
+    if cfg!(target_os = "macos") {
+        signed_alike(&target, &new)?;
+    }
     if !runs(&executable(&new), version) {
         return Err(format!("{archive} does not run here").into());
     }
@@ -359,6 +363,38 @@ fn finish(command: &mut Command) -> Result<String, String> {
     }
 }
 
+/// Whether macOS will take `new` for the same app as `current`. It ties the
+/// camera, Accessibility and the keychain to who signed an app, and nobody else
+/// can sign as we do. Anything goes for a copy without a certificate, which
+/// macOS takes for another app whatever comes after it.
+fn signed_alike(current: &Path, new: &Path) -> Result<(), String> {
+    let codesign = || Command::new("/usr/bin/codesign");
+    let said = finish(
+        codesign()
+            .args(["--display", "--requirements", "-"])
+            .arg(current),
+    );
+    let said = said.unwrap_or_default();
+    let Some(requirement) = requirement(&said) else {
+        return Ok(());
+    };
+    finish(
+        codesign()
+            .args(["--verify", "--deep", "--strict"])
+            .arg(format!("-R={requirement}"))
+            .arg(new),
+    )
+    .map(|_| ())
+}
+
+/// What `codesign` says that an app has to satisfy to be the same one, if that
+/// is about a certificate.
+fn requirement(said: &str) -> Option<&str> {
+    said.lines()
+        .find_map(|line| line.strip_prefix("designated => "))
+        .filter(|requirement| requirement.contains("certificate "))
+}
+
 /// Whether this is the app in that version, for this kind of computer.
 fn runs(program: &Path, version: &str) -> bool {
     match finish(Command::new(program).arg("--version")) {
@@ -560,6 +596,39 @@ mod tests {
             assert_eq!(fs::read(old.join(name)).expect("read"), b"2");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_certificate_ties_versions_together() {
+        let signed = "identifier \"com.techyminati.livecapsule\" and certificate leaf = H\"00ff\"";
+        assert_eq!(
+            requirement(&format!("designated => {signed}\n")),
+            Some(signed)
+        );
+        for other in [
+            "",
+            "# designated => cdhash H\"00ff\"\n",
+            "designated => cdhash H\"00ff\"\n",
+        ] {
+            assert_eq!(requirement(other), None, "{other:?}");
+        }
+    }
+
+    /// Needs two apps that are signed with one certificate, and one that is
+    /// signed ad hoc: `SIGNED_ALIKE=first.app:second.app:other.app`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs signed apps"]
+    fn only_an_app_that_we_signed_replaces_one() {
+        let apps = std::env::var("SIGNED_ALIKE").expect("three apps");
+        let apps: Vec<&Path> = apps.split(':').map(Path::new).collect();
+        let [first, second, other] = apps[..] else {
+            panic!("three apps");
+        };
+        assert_eq!(signed_alike(first, second), Ok(()));
+        assert!(signed_alike(first, other).is_err());
+        // From a version before the certificate, anything of ours goes.
+        assert_eq!(signed_alike(other, first), Ok(()));
     }
 
     #[test]

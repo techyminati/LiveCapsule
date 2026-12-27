@@ -41,7 +41,7 @@ Windows 10 version 1809 or later.
 
 1. Open the disk image and drag LiveCapsule to Applications. From there it can update itself, which it cannot
    from the disk image. Eject the image afterwards.
-2. Open it from Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first open. Control-click
+2. Open it from Applications. The app is not notarized by Apple, so Gatekeeper blocks the first open. Control-click
    the app and choose Open, or open System Settings, Privacy & Security, and allow it.
    On some macOS versions you may need to run `xattr -dr com.apple.quarantine /Applications/LiveCapsule.app` in
    Terminal first.
@@ -50,8 +50,7 @@ LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the is
 tray menu. Timers start from the tray menu, under Start Timer. The minimum version is macOS 10.15.
 
 Show Meetings needs access to your calendars. macOS asks the first time the app runs. If you said no,
-change it in System Settings, Privacy & Security, Calendars. macOS may ask again after an update, because
-the app is ad-hoc signed.
+change it in System Settings, Privacy & Security, Calendars.
 
 ## Linux, Debian and Ubuntu
 
