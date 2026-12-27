@@ -261,6 +261,7 @@ fn look(name: &str, scene: RgbImage, liveness: FaceLiveness) -> Outcome {
                 since: Instant::now(),
             }))
         }),
+        camera_unasked: Box::new(|| false),
         camera_access: Box::new(|| Access::Granted),
         liveness: Box::new(|thorough| Box::new(Liveness::new(thorough))),
         thresholds: Thresholds::default(),

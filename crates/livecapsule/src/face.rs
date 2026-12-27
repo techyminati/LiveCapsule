@@ -100,6 +100,7 @@ impl FaceUnlock {
         if settings.enabled && face.start(settings) {
             // The key is only ever kept in memory.
             face.send(Command::OpenVault);
+            face.setup = Some(SetUp::after_start());
         }
         face
     }
@@ -518,6 +519,10 @@ impl FaceUnlock {
                 None => self.ask_for_name(),
             },
             Step::Password => self.send_and_tell(Command::SetPassword),
+            Step::Camera => {
+                prompt::come_forward();
+                self.send_and_tell(Command::AskForCamera);
+            }
             Step::Install => {
                 let question = Question {
                     title: INSTALL.0.into(),
@@ -532,7 +537,8 @@ impl FaceUnlock {
 
     /// Something that a restart would interrupt.
     pub fn is_busy(&self) -> bool {
-        self.asking || self.setup.is_some() || self.status().is_some_and(|status| status.enrolling)
+        let setup = self.setup.as_ref().is_some_and(|setup| !setup.quiet);
+        self.asking || setup || self.status().is_some_and(|status| status.enrolling)
     }
 
     pub fn unlocked(&self, settings: &FaceSettings) {
@@ -684,6 +690,8 @@ fn note(status: &Status, gate: &Gate, enabled: bool) -> Option<String> {
         "Your Face Has to Be Learned Again"
     } else if missing(Missing::Password) {
         "No Password Set Yet"
+    } else if missing(Missing::Camera) {
+        "Not Allowed to Use the Camera Yet"
     } else if missing(Missing::Permission) {
         "Not Allowed Under Accessibility Yet"
     } else if missing(Missing::Setup) {
@@ -715,6 +723,9 @@ fn sentence(text: &str) -> String {
 #[derive(Default)]
 struct SetUp {
     tried: Vec<Step>,
+    /// Nobody asked for it, so it only speaks up about what an update or the
+    /// system can have taken away.
+    quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -728,26 +739,51 @@ enum Step {
     Confirm,
     Learn,
     Password,
+    Camera,
     Install,
 }
 
 impl SetUp {
+    /// Without what the system allows, the face unlock would do nothing and
+    /// nobody would know why. The vault is being opened already.
+    fn after_start() -> Self {
+        Self {
+            tried: vec![Step::Confirm],
+            quiet: true,
+        }
+    }
+
     fn next(&mut self, missing: &[Missing]) -> Step {
         let hopeless = [Missing::Unsupported, Missing::Models, Missing::Unreadable];
         if let Some(why) = hopeless.into_iter().find(|why| missing.contains(why)) {
-            return Step::Cannot(why);
+            return if self.quiet {
+                Step::Stop
+            } else {
+                Step::Cannot(why)
+            };
         }
         let steps = [
             (Missing::Vault, Step::Confirm),
             (Missing::Face, Step::Learn),
             (Missing::NewEnrollment, Step::Learn),
             (Missing::Password, Step::Password),
+            (Missing::Camera, Step::Camera),
             (Missing::Setup, Step::Install),
             (Missing::Permission, Step::Install),
         ];
         let Some((what, step)) = steps.into_iter().find(|(what, _)| missing.contains(what)) else {
-            return Step::Ready;
+            // With nothing to ask for there is nothing to say either.
+            let silent = self.quiet && self.tried == [Step::Confirm];
+            return if silent { Step::Stop } else { Step::Ready };
         };
+        if self.quiet {
+            match what {
+                // Until the person has confirmed that it's them.
+                Missing::Vault => return Step::Wait,
+                Missing::Camera | Missing::Permission | Missing::Setup => {}
+                _ => return Step::Stop,
+            }
+        }
         if !self.tried.contains(&step) {
             self.tried.push(step);
             step
@@ -778,6 +814,27 @@ mod tests {
     }
 
     #[test]
+    fn a_start_only_asks_for_what_an_update_took_away() {
+        use Missing::*;
+        let mut fine = SetUp::after_start();
+        assert_eq!(fine.next(&[Vault]), Step::Wait);
+        assert_eq!(fine.next(&[]), Step::Stop);
+
+        let mut lost = SetUp::after_start();
+        assert_eq!(lost.next(&[Permission, Camera, Vault]), Step::Wait);
+        assert_eq!(lost.next(&[Permission, Camera]), Step::Camera);
+        assert_eq!(lost.next(&[Permission]), Step::Install);
+        assert_eq!(lost.next(&[Permission]), Step::Wait);
+        assert_eq!(lost.next(&[]), Step::Ready);
+
+        // Whoever has not finished setting it up is not asked at every start.
+        for what in [Face, NewEnrollment, Password, Unsupported, Models] {
+            let mut setup = SetUp::after_start();
+            assert_eq!(setup.next(&[Permission, what]), Step::Stop, "{what:?}");
+        }
+    }
+
+    #[test]
     fn saying_no_ends_the_set_up() {
         use Missing::*;
         for (missing, step) in [
@@ -785,6 +842,7 @@ mod tests {
             (Face, Step::Learn),
             (NewEnrollment, Step::Learn),
             (Password, Step::Password),
+            (Camera, Step::Camera),
             (Setup, Step::Install),
         ] {
             let mut setup = SetUp::default();

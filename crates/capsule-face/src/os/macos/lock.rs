@@ -21,9 +21,10 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGSessionCopyCurrentDictionary,
 };
 use objc2_foundation::{
-    ns_string, NSDictionary, NSDistributedNotificationCenter, NSNotification,
+    ns_string, NSBundle, NSDictionary, NSDistributedNotificationCenter, NSNotification,
     NSNotificationSuspensionBehavior, NSNumber, NSObject, NSString,
 };
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc::Sender, Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
@@ -182,6 +183,29 @@ fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
+/// Takes copies of the app off the list that macOS no longer takes for this
+/// one, such as those from before it had a certificate. Their switch would look
+/// on and do nothing. Only for an app that is not trusted itself.
+fn forget_others() {
+    let own = NSBundle::mainBundle().bundleIdentifier();
+    let own = own.map(|id| id.to_string());
+    // The second is what the app was called up to version 1.4.
+    for id in own
+        .iter()
+        .map(String::as_str)
+        .chain(["dev.livecapsule.desktop"])
+    {
+        let reset = Command::new("/usr/bin/tccutil")
+            .args(["reset", "Accessibility", id])
+            .stdin(Stdio::null())
+            .output();
+        // It does not know an app that is gone, which is just as well.
+        if let Ok(output) = reset.as_ref().map_err(|e| log::warn!("tccutil: {e}")) {
+            log::info!("tccutil {id}: {}", output.status);
+        }
+    }
+}
+
 /// Shows the system's prompt, which also lists the app in System Settings.
 fn ask_to_be_trusted() {
     // SAFETY: the key is a system constant, toll-free bridged to NSString.
@@ -292,6 +316,7 @@ impl Lock for System {
 
     fn set_up(&self) -> Result<(), String> {
         if !trusted() {
+            forget_others();
             ask_to_be_trusted();
         }
         Ok(())

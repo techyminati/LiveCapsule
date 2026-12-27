@@ -144,7 +144,10 @@ pub struct Parts {
     /// Called on the engine's thread, the first time the models are needed.
     pub vision: LoadVision,
     pub camera: OpenCamera,
-    /// Asks for the camera if nobody has been asked. For enrolling only.
+    /// Whether the system still has to ask the person for the camera, which it
+    /// cannot do on the lock screen.
+    pub camera_unasked: Box<dyn FnMut() -> bool + Send>,
+    /// Asks for the camera if nobody has been asked. Never for a scan.
     pub camera_access: Box<dyn FnMut() -> Access + Send>,
     pub liveness: Box<dyn FnMut(bool) -> Box<dyn Watch> + Send>,
     pub thresholds: Thresholds,
@@ -160,6 +163,7 @@ impl Parts {
             places,
             vision: Box::new(vision::load),
             camera: Box::new(camera::open),
+            camera_unasked: Box::new(|| camera::access() == Access::Unknown),
             camera_access: Box::new(|| match camera::access() {
                 Access::Unknown => camera::ask_for_access(),
                 access => access,
@@ -205,6 +209,8 @@ pub enum Command {
     Reset,
     /// Asks for the login password with a dialog, and keeps it.
     SetPassword,
+    /// Has the system ask for the camera.
+    AskForCamera,
     /// Asks the person to prove who they are, once the screen is not locked.
     OpenVault,
     CloseVault,
@@ -217,6 +223,9 @@ pub enum Missing {
     Models,
     /// Allow it in the system's settings.
     Permission,
+    /// The system has not asked for the camera yet, or asks again because it
+    /// takes the app for another one.
+    Camera,
     /// The lock screen needs a part installed.
     Setup,
     /// This system cannot do it.
@@ -629,6 +638,11 @@ impl Core {
                 }
             }
             Command::SetPassword => self.set_password(),
+            Command::AskForCamera => {
+                if (self.parts.camera_access)() != Access::Granted {
+                    self.fail("the camera is not allowed".into());
+                }
+            }
             // Nobody can answer behind the lock screen.
             Command::OpenVault if self.parts.lock.is_locked() => self.open_later = true,
             Command::OpenVault => {
@@ -755,6 +769,9 @@ impl Core {
             Readiness::NeedsSetup => missing.push(Missing::Setup),
             Readiness::Unsupported => missing.push(Missing::Unsupported),
         }
+        if self.settings.enabled && (self.parts.camera_unasked)() {
+            missing.push(Missing::Camera);
+        }
         if !vault.is_open() {
             missing.push(Missing::Vault);
         }
@@ -810,7 +827,7 @@ impl Core {
             answered: self.answered,
             missing,
         };
-        let outside = [Missing::Permission, Missing::Setup];
+        let outside = [Missing::Permission, Missing::Camera, Missing::Setup];
         let waits = status.missing.iter().any(|m| outside.contains(m));
         self.recheck_at = (self.settings.enabled && waits).then(|| self.clock.now() + RECHECK);
         let differs = {

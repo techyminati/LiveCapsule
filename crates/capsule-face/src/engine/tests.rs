@@ -46,6 +46,8 @@ struct World {
     refuses: bool,
     password: Option<Vec<u8>>,
     // The camera and who is in front of it.
+    camera_unasked: bool,
+    camera_answer: Access,
     camera_error: bool,
     frozen: bool,
     frame: u64,
@@ -335,6 +337,8 @@ impl Rig {
             open: true,
             refuses: false,
             password: Some(b"secret".to_vec()),
+            camera_unasked: false,
+            camera_answer: Access::Granted,
             camera_error: false,
             frozen: false,
             frame: 0,
@@ -355,6 +359,7 @@ impl Rig {
         let folder = Folder::new();
         enroll_owner(&folder, &fake, MODEL);
         let (vision, camera, watch) = (fake.clone(), fake.clone(), fake.clone());
+        let (unasked, asks) = (fake.clone(), fake.clone());
         let parts = Parts {
             lock: Arc::new(fake.clone()),
             vault: Arc::new(fake.clone()),
@@ -372,7 +377,12 @@ impl Rig {
                 world.watchers = 0;
                 Ok(Box::new(FakeCamera(camera.clone())))
             }),
-            camera_access: Box::new(|| Access::Granted),
+            camera_unasked: Box::new(move || unasked.world().camera_unasked),
+            camera_access: Box::new(move || {
+                let mut world = asks.world();
+                world.camera_unasked = false;
+                world.camera_answer
+            }),
             liveness: Box::new(move |_| {
                 let mut world = watch.world();
                 world.watchers += 1;
@@ -560,7 +570,7 @@ fn a_lock_that_needs_no_password_gets_none() {
 
 #[test]
 fn every_rule_alone_stops_an_unlock() {
-    let breaks: [Break; 11] = [
+    let breaks: [Break; 12] = [
         ("switched off", |r| {
             r.send(Command::Settings(FaceSettings::default()))
         }),
@@ -580,6 +590,9 @@ fn every_rule_alone_stops_an_unlock() {
         ("no password", |r| r.world().password = None),
         ("no permission", |r| {
             r.world().readiness = Readiness::NeedsPermission
+        }),
+        ("nobody asked for the camera", |r| {
+            r.world().camera_unasked = true
         }),
         ("another model", |r| r.world().model = "fake-2"),
         ("not a trusted place", |r| r.world().trusted = false),
@@ -1309,6 +1322,22 @@ fn a_face_can_be_renamed_but_not_to_a_name_in_use() {
     });
     assert_eq!(rig.status().faces[0].name, "Sam");
     assert!(rig.status().error.is_some());
+}
+
+#[test]
+fn the_camera_can_be_asked_for_without_learning_a_face() {
+    for answer in [Access::Granted, Access::Denied] {
+        let mut rig = Rig::new();
+        rig.world().camera_unasked = true;
+        rig.world().camera_answer = answer;
+        rig.send(Command::Settings(settings()));
+        assert_eq!(rig.status().missing, [Missing::Camera]);
+        rig.send(Command::AskForCamera);
+        assert!(rig.status().missing.is_empty());
+        let refused = answer != Access::Granted;
+        assert_eq!(rig.status().error.is_some(), refused);
+        assert_eq!(rig.world().cameras_on, 0);
+    }
 }
 
 #[test]
