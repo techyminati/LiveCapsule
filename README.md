@@ -4,16 +4,34 @@
   Licensed under the CipherOS License 2.0. See the LICENSE file.
 -->
 
-<p align="center"><img src="assets/banner.png" alt="LiveCapsule: a small black island for the top of your laptop screen"></p>
+<p align="center"><img src="assets/banner.png" alt="LiveCapsule: a small black island for your laptop, with face unlock"></p>
 
 # LiveCapsule
 
-LiveCapsule puts a small black pill at the top of your laptop screen. It runs on Windows, Linux and Mac.
+LiveCapsule puts a small black pill at the top of your laptop screen, and unlocks your laptop when you look at it.
+It runs on Windows, Linux and Mac.
 
 Most of the time it just sits there. Play a song and it grows a bit to show the cover. Click it and you
 get the full player. Move your mouse away and it shrinks back.
 
-## Screenshots
+<p align="center"><img src="docs/pictures/face-unlock.webp" width="720" alt="The pill on the lock screen: it finds a face, the padlock opens, and a check mark draws itself"></p>
+
+**Your laptop gets face unlock too.** Lock the screen, look at it, and you're in. It uses the webcam you already
+have, and your face never leaves your computer. [Here's how it works](#face-unlock).
+
+| | |
+| --- | --- |
+| ![The player, open](docs/pictures/music.webp) | ![A focus round](docs/pictures/focus.webp) |
+| Your music, one click away | Focus rounds and timers |
+| ![A meeting with a Join button](docs/pictures/meeting.webp) | ![Files on the shelf](docs/pictures/files.webp) |
+| Your next call, with a Join button | A shelf for files on the move |
+| ![Headphones and their battery](docs/pictures/sound.webp) | ![The full face unlock animation](docs/pictures/face-unlock-full.webp) |
+| Headphones and their battery | Face unlock, with the animation set to Full |
+
+The pill in these pictures is drawn by the app's own code. The backgrounds are made up.
+
+<details>
+<summary>Screenshots from Windows, macOS and Linux</summary>
 
 | | Idle | Playing | Open |
 | --- | --- | --- | --- |
@@ -24,6 +42,8 @@ get the full player. Move your mouse away and it shrinks back.
 | Arch (Wayland) | ![Arch (Wayland), idle](docs/screenshots/arch-x64-idle.png) | ![Arch (Wayland), playing](docs/screenshots/arch-x64-compact.png) | ![Arch (Wayland), open](docs/screenshots/arch-x64-expanded.png) |
 
 These come from the real app running on each system, cropped to the top of the screen.
+
+</details>
 
 ## What it shows
 
@@ -66,7 +86,9 @@ After that, lock the screen and look at it.
 | Linux | It tells your desktop to unlock. Works on GNOME, KDE Plasma, Cinnamon, Xfce and MATE | The camera and your password once |
 
 In the same menu you can add more faces, pick the camera, choose when it scans and how picky it is, and switch the
-animation, sound and haptics. If it's dark, it can light up the edges of your screen so the camera sees you (on a Mac).
+sound and haptics. The animation is small, as in the picture at the top. Under Animation you can make it bigger or turn
+it off. If you don't use face unlock for 30 days it switches itself off until you confirm that it's you, and Turn Off
+If Unused For changes that. If it's dark, it can light up the edges of your screen so the camera sees you (on a Mac).
 You can also have it work only on Wi-Fi networks and at places you trust.
 
 A few honest words about it:
