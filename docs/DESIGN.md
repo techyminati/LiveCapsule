@@ -175,8 +175,9 @@ little without its minutes.
 - **Charging**: when power is connected, idle or compact widens to 190 x 30 for 2.6 s. "Charging" in
   12.5 px / 600 white on the left, percentage and a battery glyph in `#30d158` on the right.
 - **Low battery**: at 20% and 10%, unplugged: the same shape, "Low Battery", `#ff453a`.
-- **New version**: once for each version, "New Version" and its number in `#0a84ff` for 6 s. Clicking it opens
-  the release's page.
+- **New version**: once for each version, "Version 1.3.0" and "Update" in `#0a84ff` for 6 s. A click installs it,
+  which then shows like a download. The new version starts with "Updated" in `#30d158` for 2.6 s. "Update
+  Failed" offers "Get It", which opens the release's page. Beside a housing there is only room for the number.
 - **Nothing playing**: clicking the idle pill gives a small squish and widens to 150 x 30 with
   "Not Playing" for 1.6 s.
 

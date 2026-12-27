@@ -66,7 +66,7 @@ They're all in the tray menu, under Options.
   calendar's private link into the text file that opens. Google Calendar calls it "Secret address in iCal
   format". Outlook gives you an ICS link when you publish a calendar.
 - **Check for Updates**: asks GitHub once a day if there's a newer version, and tells you if there is. It
-  never installs anything by itself. On by default.
+  only installs one when you say so. On by default.
 
 If you have more than one screen, Show On lets you keep the pill on the main one or have it follow your
 pointer.
@@ -78,7 +78,7 @@ Grab the file for your system from the [Releases page](../../releases).
 | System | File |
 | --- | --- |
 | Windows 10 (1809) or newer | `windows-x64.zip`, or `windows-arm64.zip` for Arm laptops |
-| macOS 10.15 or newer | `macos-universal.zip`, for both Intel and Apple silicon |
+| macOS 10.15 or newer | `macos-universal.dmg`, for both Intel and Apple silicon |
 | Debian, Ubuntu | `amd64.deb` or `arm64.deb` |
 | Arch Linux | `x86_64.pkg.tar.zst` |
 | Any other Linux | `linux-x64.tar.gz` or `linux-arm64.tar.gz` |
@@ -87,10 +87,20 @@ I don't pay Apple or Microsoft for a signing certificate, so your computer will 
 you open it.
 
 - Windows: click More info, then Run anyway.
-- Mac: try to open it once, then allow it in System Settings, under Privacy & Security.
+- Mac: open the disk image and drag LiveCapsule to Applications. Then try to open it once, then allow it in System Settings, under Privacy & Security.
 - Linux: no complaints.
 
 There's more detail in the [install guide](docs/INSTALL.md).
+
+## Updates
+
+From version 1.3.0 on, LiveCapsule updates itself. The pill tells you when there's a new version. Click it, or
+choose Update Now in the tray menu. It downloads the new version, checks it, swaps it in and starts again,
+which takes a few seconds. A timer that's running ends when that happens, and the shelf forgets its files.
+
+If you installed the Debian or Arch package, your system asks for your password, because the package manager
+does the installing. If the app sits somewhere it can't change, like on the disk image, you get the download page
+instead. When something goes wrong, the version you have stays as it is.
 
 ## Build it yourself
 

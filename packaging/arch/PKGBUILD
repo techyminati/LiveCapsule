@@ -19,7 +19,8 @@ optdepends=('curl: album art, calendar links, and the update check'
             'upower: battery status'
             'libpulse: volume, output device, and microphone status'
             'pipewire: camera status for apps that use PipeWire'
-            'xdg-utils: opening links')
+            'xdg-utils: opening links'
+            'polkit: installing updates from the app')
 options=('!lto')
 source=()
 

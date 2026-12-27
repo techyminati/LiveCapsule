@@ -17,7 +17,8 @@ version you downloaded. `VERSION` is the version in `Cargo.toml`.
 | Linux arm64 | `livecapsule_VERSION_arm64.deb` | Debian or Ubuntu package |
 | Windows x64 | `livecapsule-VERSION-windows-x64.zip` | `livecapsule.exe`, README, licenses |
 | Windows arm64 | `livecapsule-VERSION-windows-arm64.zip` | `livecapsule.exe`, README, licenses |
-| macOS | `livecapsule-VERSION-macos-universal.zip` | `LiveCapsule.app`, Intel and Apple silicon |
+| macOS | `livecapsule-VERSION-macos-universal.dmg` | `LiveCapsule.app`, Intel and Apple silicon |
+| macOS | `livecapsule-VERSION-macos-universal.zip` | The same app, for its own updates |
 | Arch Linux | `livecapsule-VERSION-1-ARCH.pkg.tar.zst` | Built from the checkout, see below |
 
 Verify a download against `SHA256SUMS` from the same release:
@@ -37,10 +38,11 @@ Windows 10 version 1809 or later.
 
 ## macOS
 
-1. Unzip the archive and move `LiveCapsule.app` to `/Applications` if you want.
-2. Open it. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first open. Control-click
+1. Open the disk image and drag LiveCapsule to Applications. From there it can update itself, which it cannot
+   from the disk image. Eject the image afterwards.
+2. Open it from Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first open. Control-click
    the app and choose Open, or open System Settings, Privacy & Security, and allow it.
-   On some macOS versions you may need to run `xattr -dr com.apple.quarantine LiveCapsule.app` in
+   On some macOS versions you may need to run `xattr -dr com.apple.quarantine /Applications/LiveCapsule.app` in
    Terminal first.
 
 LiveCapsule is an accessory app (`LSUIElement`). It has no Dock icon; use the island and its
@@ -110,6 +112,21 @@ save. The app notices the change within a minute, and reads the calendars again 
 Anyone who has such a link can read your calendar, so keep the file to yourself. On Linux only your own
 account can read it.
 
+## Updating from the app
+
+Update Now in the tray menu installs the newest release, from version 1.3.0 on.
+
+| Installed as | What happens |
+| --- | --- |
+| Windows zip, Linux tarball | The executable is replaced where it is |
+| macOS app | `LiveCapsule.app` is replaced where it is |
+| Debian or Ubuntu package | `pkexec apt-get install` with the new package, after you enter your password |
+| Arch package, x86_64 | `pkexec pacman -U` with the new package, after you enter your password |
+| Anything it may not change | The release's page opens |
+
+macOS can ask again for your calendars after an update. If a notification says that LiveCapsule was prevented from
+modifying apps, allow it in System Settings, Privacy & Security, App Management, and try again.
+
 ## Licenses
 
 The CipherOS License 2.0, for LiveCapsule, is in `LICENSE`. The Inter font is under the SIL Open Font License
@@ -133,9 +150,10 @@ Then run the package script for your system. The last two values are the version
 
 ```sh
 scripts/bundle-macos.sh target/release/livecapsule \
-    target/release/libcapsule_mediaremote.dylib 1.2.0 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 1.2.0 dist
+    target/release/libcapsule_mediaremote.dylib 1.3.0 dist
+scripts/bundle-dmg.sh dist/LiveCapsule.app 1.3.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 1.3.0 dist
 ```
 
-`bundle-macos.sh` must run on macOS. It uses `PlistBuddy`, `plutil` and `codesign`. `bundle-deb.sh`
+The first two must run on macOS. They use `PlistBuddy`, `plutil`, `codesign` and `hdiutil`. `bundle-deb.sh`
 needs `dpkg-deb`.

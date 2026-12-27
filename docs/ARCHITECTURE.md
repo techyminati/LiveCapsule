@@ -86,6 +86,22 @@ Album covers, calendar links, and the update check use the system's `curl`, over
 and the update check can be switched off in the tray menu. The update check reads where GitHub's "latest release" page leads.
 Links found in calendar events open only if they are `https` and on a list of known video call services.
 
+## Updating itself
+
+Only when someone clicks Update, `capsule-platform/src/updates/install.rs`:
+
+1. Downloads the release's file for this system and `SHA256SUMS`, next to what it will replace.
+2. Compares the checksum. It guards against a damaged download. Trust in where the file comes from rests on
+   `https` and the GitHub account, because the releases are not signed.
+3. Unpacks the archive with the system's own tool, and runs the new executable with `--version`. One that does not
+   start here, or is another version, ends the update.
+4. Renames the running copy out of the way and the new one into its place, and back if that fails. A packaged app is
+   replaced by `apt-get` or `pacman` through `pkexec`.
+5. Starts the new copy with `--updated`, which waits up to 15 s for the old one's lock. On Linux the new program
+   takes over the process, because systemd would stop a child together with its parent.
+
+CI goes through steps 1 to 4 on every system with a version that is already published.
+
 ## Idle cost
 
 The app runs all day on a battery. Backends react to events instead of polling where the OS allows

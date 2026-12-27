@@ -62,7 +62,7 @@ Architecture: $arch
 Maintainer: LiveCapsule contributors
 Installed-Size: $installed_size
 Depends: libc6
-Recommends: curl, upower, pulseaudio-utils, pipewire-bin, xdg-utils
+Recommends: curl, upower, pulseaudio-utils, pipewire-bin, xdg-utils, pkexec | policykit-1
 Section: utils
 Priority: optional
 Description: A dynamic island for laptops

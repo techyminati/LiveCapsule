@@ -41,6 +41,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Downloads a published version and puts it in the place of another.
+      - name: Test the updater
+        run: cargo test -p capsule-platform --locked -- --ignored a_published_release
 
   build:
     name: build ${{ matrix.id }}
@@ -146,8 +149,12 @@ jobs:
             exit 1
           fi
           install -m 644 LICENSE README.md assets/Inter-OFL.txt "$stage/"
-          powershell.exe -NoProfile -Command \
-            "Compress-Archive -Path '$(cygpath -w "$stage")' -DestinationPath '$(cygpath -w "dist/$stage.zip")' -Force"
+          # The app unpacks its updates with the same program.
+          tar=/c/Windows/System32/tar.exe
+          "$tar" -a -c -f "dist/$stage.zip" "$stage"
+          mkdir check
+          "$tar" -xf "dist/$stage.zip" -C check
+          cmp "check/$stage/livecapsule.exe" "$stage/livecapsule.exe"
 
       - name: Package macOS app
         if: matrix.kind == 'macos'
@@ -167,6 +174,8 @@ jobs:
           (cd dist/app && codesign -v LiveCapsule.app)
           ditto -c -k --sequesterRsrc --keepParent dist/app/LiveCapsule.app \
             "dist/livecapsule-$VERSION-macos-universal.zip"
+          # The disk image is for people, the zip for the app's own updates.
+          scripts/bundle-dmg.sh dist/app/LiveCapsule.app "$VERSION" dist
           rm -rf dist/app dist/livecapsule dist/libcapsule_mediaremote.dylib
 
       - name: Upload artifacts
