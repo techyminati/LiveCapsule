@@ -35,6 +35,7 @@ pub enum TrayAction {
     /// Not on macOS, which has its own calendar to ask.
     SetCalendarLink,
     ToggleUpdates,
+    ToggleAutoUpdate,
     /// To the newer version.
     Update,
     ToggleOpenAtLogin,
@@ -137,6 +138,7 @@ const OPTIONS: &[Entry] = &[
     Entry::Item(TrayAction::SetCalendarLink, "Set Calendar Link\u{2026}"),
     Entry::Separator,
     Entry::Item(TrayAction::ToggleUpdates, "Check for Updates"),
+    Entry::Item(TrayAction::ToggleAutoUpdate, "Update Automatically"),
     Entry::Item(TrayAction::ToggleOpenAtLogin, "Open at Login"),
 ];
 
@@ -182,6 +184,7 @@ fn id(action: TrayAction) -> String {
         TrayAction::ToggleMeetings => "meetings".into(),
         TrayAction::SetCalendarLink => "calendar_link".into(),
         TrayAction::ToggleUpdates => "updates".into(),
+        TrayAction::ToggleAutoUpdate => "auto_update".into(),
         TrayAction::Update => "update".into(),
         TrayAction::ToggleOpenAtLogin => "open_at_login".into(),
         TrayAction::Quit => "quit".into(),
@@ -211,6 +214,7 @@ fn enabled(action: TrayAction, state: &TrayState) -> bool {
         TrayAction::JoinMeeting => state.can_join,
         TrayAction::SetCalendarLink => state.settings.show_meetings,
         TrayAction::Update => state.has_update,
+        TrayAction::ToggleAutoUpdate => state.settings.check_for_updates,
         TrayAction::OpenShelf
         | TrayAction::ShowOn(_)
         | TrayAction::ToggleHideWhenIdle
@@ -242,6 +246,7 @@ fn checked(action: TrayAction, state: &TrayState) -> Option<bool> {
         TrayAction::ToggleDownloads => Some(settings.show_downloads),
         TrayAction::ToggleMeetings => Some(settings.show_meetings),
         TrayAction::ToggleUpdates => Some(settings.check_for_updates),
+        TrayAction::ToggleAutoUpdate => Some(settings.update_automatically),
         TrayAction::ToggleOpenAtLogin => Some(state.open_at_login),
         TrayAction::PlayPause
         | TrayAction::Next
@@ -719,6 +724,24 @@ mod tests {
             assert!(enabled(action, &state), "{action:?}");
         }
         assert_eq!(checked(TrayAction::ToggleMicrophone, &state), Some(true));
+    }
+
+    #[test]
+    fn updating_unasked_needs_the_check_for_updates() {
+        let mut state = TrayState::default();
+        let auto = TrayAction::ToggleAutoUpdate;
+        assert_eq!(checked(auto, &state), Some(false));
+        assert!(enabled(auto, &state));
+        state.settings.update_automatically = true;
+        state.settings.check_for_updates = false;
+        assert_eq!(checked(auto, &state), Some(true));
+        assert!(!enabled(auto, &state));
+        let at = |wanted| {
+            OPTIONS
+                .iter()
+                .position(|e| matches!(e, Entry::Item(a, _) if *a == wanted))
+        };
+        assert_eq!(at(auto), at(TrayAction::ToggleUpdates).map(|i| i + 1));
     }
 
     #[test]

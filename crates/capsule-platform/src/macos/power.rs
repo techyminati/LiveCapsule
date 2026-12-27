@@ -38,6 +38,9 @@ pub fn spawn(events: Sender<PlatformEvent>) {
                 }
                 last = Some(power);
             }
+            if crate::alarm::rang() && events.send(PlatformEvent::Alarm).is_err() {
+                return;
+            }
             std::thread::sleep(POLL);
         }
     });

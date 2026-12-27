@@ -3,13 +3,15 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 //! Everything around the island: tray menu, settings file, open at login,
-//! single instance, and the system's reduced-motion preference.
+//! single instance, the system's reduced-motion preference, and when to speak of
+//! a new version.
 
 pub mod autostart;
 pub mod instance;
 pub mod motion;
 pub mod open;
 mod paths;
+pub mod reminder;
 pub mod restart;
 pub mod settings;
 pub mod tray;

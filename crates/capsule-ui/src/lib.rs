@@ -91,6 +91,9 @@ pub struct IslandView {
     reduced_motion: bool,
     model: Model,
     painter: Painter,
+    /// The newer version still has to be spoken of, once it can be seen.
+    reminding: bool,
+    reminded: bool,
 
     width: Spring,
     height: Spring,
@@ -172,6 +175,8 @@ impl IslandView {
             covered: false,
             model: Model::default(),
             painter: Painter::new(),
+            reminding: false,
+            reminded: false,
             width: Spring::new(58.0),
             height: Spring::new(30.0),
             press: Spring::new(1.0),
@@ -298,13 +303,56 @@ impl IslandView {
         if let Some(release) = &release {
             self.version.clone_from(&release.version);
         }
-        self.model.set_release(release, now);
+        self.reminding &= release.is_some();
+        self.model.set_release(release);
         self.sync(now);
+    }
+
+    /// Shows that there is a newer version, now or as soon as the island can
+    /// be seen and has nothing else to say.
+    pub fn remind(&mut self, now: Instant) {
+        self.step(now);
+        self.reminding = true;
+        self.sync(now);
+    }
+
+    /// The reminder is not wanted any more.
+    pub fn forget_reminder(&mut self) {
+        self.reminding = false;
+    }
+
+    /// True while a reminder waits to be seen.
+    pub fn reminding(&self) -> bool {
+        self.reminding
+    }
+
+    /// True once after a reminder came on screen.
+    pub fn take_reminded(&mut self) -> bool {
+        std::mem::take(&mut self.reminded)
+    }
+
+    /// Whether browsers are downloading something that is on show.
+    pub fn has_downloads(&self) -> bool {
+        !self.downloads.is_empty()
+    }
+
+    pub fn has_card(&self) -> bool {
+        self.model.has_card()
+    }
+
+    /// A meeting is about to begin or has just begun.
+    pub fn meeting_close(&self, now: Instant) -> bool {
+        self.model.meeting_close(now)
     }
 
     /// How much of the new version is here, 0 to 1. `None` when none is coming.
     pub fn set_updating(&mut self, share: Option<f32>, now: Instant) {
         const WHOLE: f32 = 1000.0;
+        if share.is_some() {
+            // What the notice asks for is under way.
+            self.reminding = false;
+            self.model.take_up_release();
+        }
         self.update = share.map(|share| Download {
             id: "livecapsule".into(),
             name: "LiveCapsule".into(),
@@ -749,6 +797,10 @@ impl IslandView {
 
     /// Points every animation at what the model now says.
     fn sync(&mut self, now: Instant) {
+        if self.reminding && !self.off() && self.model.announce(now) {
+            self.reminding = false;
+            self.reminded = true;
+        }
         let presentation = self.model.presentation();
         let region = self.hit_region();
         let held = self.pointer.is_some_and(|(x, y)| region.contains(x, y));
@@ -1723,6 +1775,8 @@ mod tests {
             url: "https://example.com/9".into(),
         });
         view.set_release(release.clone(), now);
+        view.remind(now);
+        assert!(view.take_reminded() && !view.take_reminded());
         let now = run(&mut view, now, 1000);
         assert_eq!(view.width.value, 190.0);
         let clicked = click(&mut view, 210.0, 20.0, now);
@@ -1748,6 +1802,42 @@ mod tests {
         view.pointer(PointerEvent::Left, now);
         run(&mut view, now, 1000);
         assert_eq!(view.width.value, 58.0);
+    }
+
+    #[test]
+    fn a_reminder_waits_until_it_can_be_seen() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let alert = Presentation::Alert(Alert::Update);
+        view.set_release(
+            Some(Release {
+                version: "9.0.0".into(),
+                url: String::new(),
+            }),
+            now,
+        );
+        view.set_covered(true, now);
+        view.remind(now);
+        let now = run(&mut view, now, 20_000);
+        assert!(view.reminding() && !view.take_reminded());
+        view.set_covered(false, now);
+        assert!(view.take_reminded());
+        assert_eq!(view.model.presentation(), alert);
+
+        // Nor does it hide behind a card, or cut off another alert.
+        let now = run(&mut view, now, 7000);
+        view.open_shelf(now);
+        view.remind(now);
+        assert!(!view.take_reminded());
+        view.clear_shelf(now);
+        assert!(view.take_reminded());
+        let now = run(&mut view, now, 7000);
+        view.set_updated("8.0.0", now);
+        view.remind(now);
+        assert!(!view.take_reminded());
+        run(&mut view, now, 3000);
+        assert!(view.take_reminded());
+        assert_eq!(view.model.presentation(), alert);
     }
 
     #[test]

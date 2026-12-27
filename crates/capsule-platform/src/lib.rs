@@ -42,6 +42,7 @@ mod os;
 #[path = "windows/convert.rs"]
 mod windows_convert;
 
+pub mod alarm;
 pub mod calendar;
 pub mod downloads;
 pub mod microphone;
@@ -51,6 +52,8 @@ pub use switch::Switch;
 
 /// Starts every backend for this platform that needs no permission.
 pub fn spawn(events: Sender<PlatformEvent>) -> Arc<dyn MediaController> {
+    #[cfg(target_os = "linux")]
+    alarm::spawn(events.clone());
     os::power::spawn(events.clone());
     os::audio::spawn(events.clone());
     os::privacy::spawn(events.clone());

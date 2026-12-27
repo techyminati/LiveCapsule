@@ -73,7 +73,11 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let mut text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     text.push('\n');
+    write_whole(path, &text)
+}
 
+/// Replaces `path`, whose folder exists, in one step.
+pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     // Written beside the real file so the rename stays on one volume.
     let temp = path.with_extension("json.tmp");
     let written = File::create(&temp).and_then(|mut file| {
@@ -106,6 +110,7 @@ mod tests {
         assert!(settings.show_island);
         assert!(!settings.show_lens);
         assert!(!settings.hide_when_idle);
+        assert!(!settings.update_automatically);
     }
 
     #[test]
@@ -121,6 +126,7 @@ mod tests {
             show_downloads: false,
             show_meetings: true,
             check_for_updates: true,
+            update_automatically: true,
             show_lens: false,
         };
         save_to(&path, &settings).expect("save");

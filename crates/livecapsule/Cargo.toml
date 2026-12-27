@@ -16,6 +16,8 @@ capsule-platform.workspace = true
 capsule-shell.workspace = true
 capsule-ui.workspace = true
 capsule-window.workspace = true
+# For the local time of day.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 log.workspace = true
 env_logger.workspace = true
 

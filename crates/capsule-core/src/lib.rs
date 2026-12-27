@@ -108,6 +108,9 @@ pub struct Settings {
     pub show_meetings: bool,
     /// Contacts GitHub once a day.
     pub check_for_updates: bool,
+    /// Installs a newer version as soon as there is a good moment. Means
+    /// nothing while `check_for_updates` is off.
+    pub update_automatically: bool,
     /// Draw the faint camera lens seen in the reference photos.
     pub show_lens: bool,
 }
@@ -123,6 +126,7 @@ impl Default for Settings {
             show_downloads: true,
             show_meetings: true,
             check_for_updates: true,
+            update_automatically: false,
             show_lens: true,
         }
     }
@@ -253,6 +257,9 @@ pub enum PlatformEvent {
     Update(Option<Release>),
     /// Only after someone asked for the update.
     Updating(Updating),
+    /// The moment the app asked to be woken at has come, or passed while the
+    /// computer slept.
+    Alarm,
 }
 
 /// Sends commands to whichever player is currently active.

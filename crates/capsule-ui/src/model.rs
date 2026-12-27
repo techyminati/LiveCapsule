@@ -612,16 +612,38 @@ impl Model {
         Some(link)
     }
 
-    pub fn set_release(&mut self, release: Option<Release>, now: Instant) {
+    pub fn set_release(&mut self, release: Option<Release>) {
         if release == self.release {
             return;
         }
         self.release = release;
-        if self.release.is_some() {
-            self.raise(Alert::Update, now, UPDATE);
-        } else {
+        if self.release.is_none() {
             self.dismiss(|a| matches!(a, Alert::Update | Alert::UpdateFailed));
         }
+    }
+
+    /// Says that there is a newer version, unless something else is on show,
+    /// which it would hide or be hidden by. True when it said so.
+    pub fn announce(&mut self, now: Instant) -> bool {
+        let free = self.release.is_some() && self.card.is_none() && self.alert.is_none();
+        if free {
+            self.raise(Alert::Update, now, UPDATE);
+        }
+        free
+    }
+
+    pub fn has_card(&self) -> bool {
+        self.card.is_some()
+    }
+
+    /// A meeting is about to begin or has just begun, joined or not.
+    pub fn meeting_close(&self, now: Instant) -> bool {
+        let wall = self.wall_ms(now);
+        self.upcoming.as_ref().is_some_and(|next| {
+            let start = next.meeting.starts_at_ms;
+            let end = next.meeting.ends_at_ms.min(start + MEETING_LATE_MS);
+            wall + MEETING_SOON_MS >= start && wall < end
+        })
     }
 
     pub fn set_updated(&mut self, now: Instant) {
