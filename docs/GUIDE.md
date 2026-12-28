@@ -34,7 +34,7 @@ rounds or a five minute timer, open the shelf, or mute the mic.
 
 If two things are going on at once, the second one gets its own little circle next to the pill.
 
-On a MacBook Air with a notch, the pill hides behind the notch and grows out of it. On everything else
+On a MacBook Air or MacBook Pro with a notch, the pill hides behind the notch and grows out of it. On everything else
 it floats just under the top edge of the screen.
 
 ## Options

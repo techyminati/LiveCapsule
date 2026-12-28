@@ -1860,19 +1860,28 @@ mod tests {
 
     #[test]
     fn a_camera_housing_hides_the_idle_pill_and_covers_no_content() {
-        let housing = NOTCHED.shape((179.0, 32.0));
-        let idle = NOTCHED.shape(NOTCHED.idle());
-        assert_eq!(idle.y, 0.0);
-        assert!(idle.x > housing.x && idle.height < housing.height);
-        // Artwork (28 wide with its margin) and waveform fit beside it.
-        let compact = NOTCHED.shape(NOTCHED.compact());
-        assert!(compact.x + 28.0 < housing.x);
-        // The card's topmost content starts 17 below its origin.
-        assert!(NOTCHED.card().1 + 17.0 > housing.height);
-        assert!(NOTCHED.expanded().1 < capsule_core::WINDOW_HEIGHT);
-        // The split circle stays in the window beside the widest compact pill.
-        let circle = NOTCHED.bubble(compact, BUBBLE + BUBBLE_GAP);
-        assert_eq!(circle.x, compact.x + compact.width + BUBBLE_GAP);
-        assert!(circle.x + circle.width < WINDOW_WIDTH);
+        // An Air, a Pro, and a Pro whose display is set to show the most.
+        for (width, height) in [(179.0, 32.0), (185.0, 32.0), (221.0, 39.0)] {
+            let stage = Stage {
+                notch: Some(Notch { width, height }),
+            };
+            let housing = stage.shape((width, height));
+            let idle = stage.shape(stage.idle());
+            assert_eq!(idle.y, 0.0);
+            assert!(idle.x > housing.x && idle.height < housing.height);
+            // Artwork (28 wide with its margin) and waveform fit beside it.
+            let compact = stage.shape(stage.compact());
+            assert!(compact.x + 28.0 < housing.x);
+            // The card's topmost content starts 17 below its origin.
+            assert!(stage.card().1 + 17.0 > housing.height);
+            assert!(stage.expanded().1 < capsule_core::WINDOW_HEIGHT);
+            // The split circle stays in the window beside the widest pills.
+            for pill in [stage.compact(), stage.timer(true)] {
+                let pill = stage.shape(pill);
+                let circle = stage.bubble(pill, BUBBLE + BUBBLE_GAP);
+                assert_eq!(circle.x, pill.x + pill.width + BUBBLE_GAP);
+                assert!(circle.x + circle.width < WINDOW_WIDTH);
+            }
+        }
     }
 }

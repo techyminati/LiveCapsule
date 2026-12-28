@@ -7,7 +7,7 @@
 # Design specification
 
 LiveCapsule is a floating black capsule at the top center of the screen. It is a complete
-pill with desktop visible on every side, never a notch attached to the bezel.
+pill with desktop visible on every side, never a notch attached to the bezel, unless the Mac has a real one.
 
 All values are logical pixels. The idle, compact, and music shapes were measured from the reference photos. The
 rest follows Apple's Human Interface Guidelines for Live Activities at this island's width.
@@ -43,7 +43,7 @@ not count.
 | Mac | Island |
 | --- | --- |
 | No housing | Floats 6 below the bezel, as above |
-| MacBook Air with a housing | Idle hides behind it. Compact is as tall as the housing and 40 wider on each side, artwork left and waveform right. The card opens from the top edge with its content moved below the housing |
+| MacBook Air or MacBook Pro with a housing | Idle hides behind it. Compact is as tall as the housing and 40 wider on each side, artwork left and waveform right. The card opens from the top edge with its content moved below the housing |
 | Any other Mac with a housing | Floats 6 below the housing, because a pill any higher would be behind the camera |
 
 The housing's size comes from the system. The lens is not drawn on an island that has a real one.

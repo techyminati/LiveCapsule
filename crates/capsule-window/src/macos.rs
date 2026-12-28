@@ -465,7 +465,7 @@ struct Host {
     outgoing: Outgoing,
     last_move: (f32, f32),
     exiting: bool,
-    is_air: bool,
+    grows_from_housing: bool,
     placement: Placement,
     /// The placement names a display the window has not moved to yet.
     stale: bool,
@@ -570,7 +570,7 @@ impl Host {
             outgoing: Outgoing::None,
             last_move: (f32::NAN, f32::NAN),
             exiting: false,
-            is_air: is_macbook_air(),
+            grows_from_housing: product_name().is_some_and(|name| grows_from_housing(&name)),
             placement: Placement::default(),
             stale: false,
             screen_frame: NSRect::ZERO,
@@ -600,11 +600,11 @@ impl Host {
         };
         let screen = chosen.unwrap_or_else(|| primary.clone());
         let frame = screen.frame();
-        // Only the MacBook Air's island grows out of the camera housing. On
-        // other Macs that have one, the pill floats right below it instead.
+        // On a Mac that has a housing but whose island does not grow out of it,
+        // the pill floats right below it.
         let housing = notch(&screen);
         let (notch, inset) = match housing {
-            Some(notch) if self.is_air => (Some(notch), 0.0),
+            Some(notch) if self.grows_from_housing => (Some(notch), 0.0),
             Some(notch) => (None, f64::from(notch.height)),
             None => (None, 0.0),
         };
@@ -1114,23 +1114,30 @@ extern "C" {
     fn IOObjectRelease(object: u32) -> i32;
 }
 
+/// The Macs whose island hides behind the camera housing and grows out of it.
+fn grows_from_housing(product: &[u8]) -> bool {
+    [b"MacBook Air", b"MacBook Pro"]
+        .iter()
+        .any(|name| product.starts_with(*name))
+}
+
 /// Every Mac with a camera housing has Apple silicon, and those carry a
 /// product name such as "MacBook Air (13-inch, M3, 2024)".
-fn is_macbook_air() -> bool {
+fn product_name() -> Option<Vec<u8>> {
     let key = NSString::from_str("product-name");
     // SAFETY: a valid path and key. The property is null or an owned object,
     // which `Retained` takes over, and the entry is released once.
     let name = unsafe {
         let entry = IORegistryEntryFromPath(0, c"IODeviceTree:/product".as_ptr());
         if entry == 0 {
-            return false;
+            return None;
         }
         let name = IORegistryEntryCreateCFProperty(entry, &*key, std::ptr::null(), 0);
         IOObjectRelease(entry);
         Retained::from_raw(name)
     };
     name.and_then(|name| name.downcast::<NSData>().ok())
-        .is_some_and(|name| name.to_vec().starts_with(b"MacBook Air"))
+        .map(|name| name.to_vec())
 }
 
 /// The camera housing, which only macOS 12 and later can describe.
@@ -1505,6 +1512,20 @@ mod tests {
 
     fn menu_bar(width: f64, height: f64) -> Listed {
         window(SYSTEM, 24, rect(0.0, 0.0, width, height))
+    }
+
+    #[test]
+    fn the_island_grows_out_of_the_housing_of_an_air_and_a_pro() {
+        for (product, grows) in [
+            ("MacBook Air (13-inch, M3, 2024)", true),
+            ("MacBook Pro (14-inch, Nov 2023)", true),
+            ("MacBook Pro (16-inch, 2021)", true),
+            ("MacBook Neo", false),
+            ("Mac mini (2024)", false),
+            ("", false),
+        ] {
+            assert_eq!(grows_from_housing(product.as_bytes()), grows, "{product:?}");
+        }
     }
 
     /// What an ordinary desktop on a notched MacBook lists, apart from apps.
