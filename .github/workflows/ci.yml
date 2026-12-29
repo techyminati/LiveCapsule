@@ -233,6 +233,15 @@ jobs:
           rm -rf dist/app dist/livecapsule dist/libcapsule_mediaremote.dylib
           rm -rf "$RUNNER_TEMP/signing"
 
+      - name: Test face unlock for sudo
+        if: matrix.kind == 'macos'
+        run: scripts/test-sudo-module.sh
+
+      # Changes the runner's PAM setup and makes a user, so it runs here only.
+      - name: Test sudo with the module
+        if: matrix.kind == 'macos'
+        run: scripts/test-sudo-end-to-end.sh
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
