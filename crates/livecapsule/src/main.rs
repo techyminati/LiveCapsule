@@ -523,6 +523,7 @@ impl App {
             TrayAction::ToggleOpenAtLogin => {
                 if let Err(error) = autostart::set_enabled(!self.tray_state.open_at_login) {
                     log::warn!("could not change open at login: {error}");
+                    prompt::tell("Couldn't Change Open at Login", &error);
                 }
                 self.tray_state.open_at_login = autostart::is_enabled();
             }
