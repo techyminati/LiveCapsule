@@ -5,6 +5,8 @@
 //! The socket where the PAM module asks on behalf of `sudo`, and installing
 //! that module. It never decides anything: the engine does.
 
+mod setup;
+pub use setup::{install, installed, remove, CANCELED};
 
 use crate::{
     engine::{Sudo, SudoCaller, SudoRequest},
