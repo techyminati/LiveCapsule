@@ -24,7 +24,7 @@ pam=$prefix/etc/pam.d
 local_file=$pam/sudo_local
 tools=$prefix/Library/PrivilegedHelperTools
 installed=$tools/com.techyminati.livecapsule.pam.so
-su=$prefix/usr/bin/su
+sudo=$prefix/usr/bin/sudo
 begin='# LiveCapsule begin'
 end='# LiveCapsule end'
 new='' staged='' backup='' changing=''
@@ -99,10 +99,11 @@ take_out() {
 # nothing and prompts for nothing. sudoers starts PAM even when it will not ask
 # ("required for proper PAM session support"), and OpenPAM loads every module
 # right there, so a module that does not load shows up as an error. The module
-# itself does nothing under -n.
+# itself does nothing under -n. The outer sudo becomes the person, for which root
+# needs no password. Their shell stays out of it, as its settings may print things.
 probe() {
-    /usr/bin/env -i LC_ALL=C "$su" -m "$user" \
-        -c '/usr/bin/sudo -k -n /usr/bin/true' 2>&1 || true
+    /usr/bin/env -i LC_ALL=C "$sudo" -n -u "$user" \
+        /usr/bin/sudo -k -n /usr/bin/true 2>&1 || true
 }
 
 finish() {

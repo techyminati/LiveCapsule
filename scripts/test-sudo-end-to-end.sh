@@ -50,7 +50,7 @@ cp "$root/scripts/test-sudo-end-to-end.py" "$work/driver.py"
 
 sudo sysadminctl -addUser "$user" -password "$password" -admin
 id "$user" >/dev/null || fail "no test user"
-sudo createhomedir -c -u "$user" >/dev/null
+sudo createhomedir -c -u "$user" >/dev/null || true
 home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
 [ -d "$home" ] || fail "no home folder for the test user"
 # Runners let administrators sudo without a password, which would prove nothing.

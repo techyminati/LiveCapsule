@@ -28,11 +28,11 @@ file=$pam/sudo_local
 installed=$tree/Library/PrivilegedHelperTools/com.techyminati.livecapsule.pam.so
 mkdir -p "$pam" "$tree/usr/bin"
 printf 'auth       include        sudo_local\nauth       required       pam_opendirectory.so\n' >"$pam/sudo"
-# Stands in for su and sudo. The files next to it say how it goes wrong.
-cat >"$tree/usr/bin/su" <<'FAKE'
+# Stands in for sudo. The files next to it say how it goes wrong.
+cat >"$tree/usr/bin/sudo" <<'FAKE'
 #!/bin/sh
-tree=${0%/usr/bin/su}
-if [ -f "$tree/no-su" ]; then echo "su: Sorry"; exit 1; fi
+tree=${0%/usr/bin/sudo}
+if [ -f "$tree/odd" ]; then echo "Sorry"; exit 1; fi
 if grep -q "LiveCapsule begin" "$tree/etc/pam.d/sudo_local" 2>/dev/null; then
     if [ -f "$tree/broken" ]; then echo "sudo: unable to initialize PAM: nope"; exit 1; fi
     if [ -f "$tree/differs" ]; then echo "sudo: something else"; exit 1; fi
@@ -40,7 +40,7 @@ fi
 echo "sudo: a password is required"
 exit 1
 FAKE
-chmod +x "$tree/usr/bin/su"
+chmod +x "$tree/usr/bin/sudo"
 echo module >"$work/module"
 me=$(id -un)
 
@@ -83,7 +83,7 @@ cmp -s "$file" "$work/original" || fail "file differs after remove"
 [ ! -e "$installed" ] || fail "module left"
 tidy remove
 
-for flag in broken differs no-su; do
+for flag in broken differs odd; do
     touch "$tree/$flag"
     cp "$work/original" "$file"
     ! install_it 2>/dev/null || fail "$flag: no error"
