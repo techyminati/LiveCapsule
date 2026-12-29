@@ -8,12 +8,29 @@
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSString, NSURL};
+    use std::ffi::{c_char, c_int, c_void};
     use std::fs;
     use std::path::{Path, PathBuf};
 
     const LABEL: &str = "com.techyminati.livecapsule";
     /// Up to version 1.4.
     const FORMER: &str = "dev.livecapsule.desktop";
+    /// The copy in Applications, which a restart does not remove.
+    const INSTALLED: &str = "/Applications/LiveCapsule.app";
+    const NOT_LASTING: &str =
+        "LiveCapsule is running from a temporary copy, which will be gone after a restart. \
+         Move LiveCapsule to the Applications folder, open it from there, and turn this on again.";
+
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const RTLD_LAZY: c_int = 1;
+    /// Not in the public headers. Looked up at run time so that a missing
+    /// symbol never stops the app from starting.
+    type Original = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> *mut c_void;
 
     pub fn is_enabled() -> bool {
         crate::paths::home().is_some_and(|home| agent_path(&home).exists())
@@ -30,20 +47,30 @@ mod imp {
             };
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe = exe
+        let program = lasting_program(&exe, &home).ok_or_else(|| NOT_LASTING.to_string())?;
+        let program = program
             .to_str()
             .ok_or_else(|| "executable path is not UTF-8".to_string())?;
         fs::create_dir_all(path.parent().unwrap_or(&home)).map_err(|e| e.to_string())?;
-        fs::write(&path, plist(exe)).map_err(|e| e.to_string())
+        fs::write(&path, plist(program)).map_err(|e| e.to_string())
     }
 
-    /// Gives the agent of a version that had another id the one of today.
-    pub fn rename() {
+    /// Run at every start. Gives the agent of a version that had another id
+    /// the one of today, and points an agent at a copy that is gone or
+    /// temporary to this copy's lasting path.
+    pub fn update_agent() {
         let Some(home) = crate::paths::home() else {
             return;
         };
         if let Err(error) = rename_agent(&home) {
             log::warn!("could not rename the login item: {error}");
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => return log::warn!("could not repair the login item: {error}"),
+        };
+        if let Err(error) = repair_agent(&home, &exe) {
+            log::warn!("could not repair the login item: {error}");
         }
     }
 
@@ -62,6 +89,88 @@ mod imp {
         fs::remove_file(&former)
     }
 
+    fn repair_agent(home: &Path, exe: &Path) -> std::io::Result<()> {
+        let path = agent_path(home);
+        let text = match fs::read_to_string(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            text => text?,
+        };
+        let lasting = lasting_program(exe, home);
+        match repaired_agent(&text, lasting.as_deref(), Path::exists) {
+            Repair::Keep => Ok(()),
+            Repair::Rewrite(text) => fs::write(&path, text),
+            Repair::NoLastingPath => {
+                log::warn!("the login item starts a copy that is gone or temporary: {NOT_LASTING}");
+                Ok(())
+            }
+        }
+    }
+
+    /// The executable that a restart will still find: this copy when it is
+    /// not temporary, else the original download or an installed copy.
+    pub fn lasting_program(exe: &Path, home: &Path) -> Option<PathBuf> {
+        choose_program(exe, home, original_bundle, Path::exists)
+    }
+
+    fn choose_program(
+        exe: &Path,
+        home: &Path,
+        original: impl Fn(&Path) -> Option<PathBuf>,
+        exists: impl Fn(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        if !is_temporary(exe) {
+            return Some(exe.to_path_buf());
+        }
+        let name = exe.file_name()?;
+        // A disk image has no original for macOS to find, so only the
+        // installed copies count there.
+        let from_download = exe
+            .ancestors()
+            .nth(3)
+            .filter(|_| !exe.starts_with("/Volumes"))
+            .and_then(&original);
+        from_download
+            .into_iter()
+            .chain([INSTALLED.into(), home.join("Applications/LiveCapsule.app")])
+            .map(|bundle| bundle.join("Contents/MacOS").join(name))
+            .find(|program| exists(program))
+    }
+
+    /// Copies that macOS runs from a throwaway place or from a disk image.
+    fn is_temporary(exe: &Path) -> bool {
+        exe.starts_with("/Volumes")
+            || exe
+                .components()
+                .any(|part| part.as_os_str() == "AppTranslocation")
+    }
+
+    /// The app bundle that a translocated copy was downloaded to, as the
+    /// Security framework knows it.
+    fn original_bundle(bundle: &Path) -> Option<PathBuf> {
+        let path = bundle.to_str()?;
+        let framework = c"/System/Library/Frameworks/Security.framework/Security";
+        // SAFETY: a valid C string; dlopen reports failure as null.
+        let handle = unsafe { dlopen(framework.as_ptr(), RTLD_LAZY) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: a live handle and a valid C string.
+        let symbol = unsafe { dlsym(handle, c"SecTranslocateCreateOriginalPathForURL".as_ptr()) };
+        if symbol.is_null() {
+            return None;
+        }
+        // SAFETY: the function has this signature in Security.framework, and
+        // the URL stays alive for the call. The result is owned by us.
+        unsafe {
+            let function = std::mem::transmute::<*mut c_void, Original>(symbol);
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+            let original = function(&*url as *const NSURL as *const c_void, std::ptr::null_mut());
+            let original = Retained::from_raw(original as *mut NSURL)?;
+            Some(PathBuf::from(original.path()?.to_string()))
+        }
+    }
+
+    /// The file for this person's agent, the one that is run at login.
     fn agent(home: &Path, id: &str) -> PathBuf {
         home.join("Library/LaunchAgents")
             .join(format!("{id}.plist"))
@@ -72,8 +181,65 @@ mod imp {
         agent(home, LABEL)
     }
 
-    /// The executable is used as-is, including when it lives inside an app
-    /// bundle, so the agent starts the same binary the person launched.
+    /// What the agent file should say now.
+    #[derive(Debug, PartialEq)]
+    enum Repair {
+        Keep,
+        Rewrite(String),
+        NoLastingPath,
+    }
+
+    fn repaired_agent(
+        text: &str,
+        lasting: Option<&Path>,
+        exists: impl Fn(&Path) -> bool,
+    ) -> Repair {
+        let ours = text.contains(&format!("<string>{LABEL}</string>"));
+        let Some(program) = program_of(text).filter(|_| ours) else {
+            return Repair::Keep;
+        };
+        let program = PathBuf::from(program);
+        if !is_temporary(&program) && exists(&program) {
+            return Repair::Keep;
+        }
+        match lasting.and_then(Path::to_str) {
+            Some(lasting) => Repair::Rewrite(plist(lasting)),
+            None => Repair::NoLastingPath,
+        }
+    }
+
+    /// The first string of the program arguments, unescaped, if the file has one.
+    fn program_of(text: &str) -> Option<String> {
+        let after = text.split_once("<key>ProgramArguments</key>")?.1;
+        let start = after.find("<string>")? + "<string>".len();
+        let rest = &after[start..];
+        unescape(&rest[..rest.find("</string>")?])
+    }
+
+    /// The reverse of `xml_escape`. Anything else is an entity we did not write.
+    fn unescape(text: &str) -> Option<String> {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find('&') {
+            out.push_str(&rest[..at]);
+            let end = rest[at..].find(';')? + at;
+            out.push(match &rest[at..=end] {
+                "&amp;" => '&',
+                "&lt;" => '<',
+                "&gt;" => '>',
+                "&quot;" => '"',
+                "&apos;" => '\'',
+                _ => return None,
+            });
+            rest = &rest[end + 1..];
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// The program arguments of the agent are the executable itself, also
+    /// when it lives inside an app bundle, so the agent starts the same binary
+    /// the person launched.
     pub fn plist(exe: &str) -> String {
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -113,6 +279,14 @@ mod imp {
     mod tests {
         use super::*;
 
+        const TRANSLOCATED: &str = "/private/var/folders/vl/x/T/AppTranslocation/UUID/d/LiveCapsule.app/Contents/MacOS/livecapsule";
+        const DOWNLOAD: &str = "/Users/someone/Downloads/LiveCapsule.app";
+        const EXE: &str = "livecapsule";
+
+        fn installed() -> String {
+            format!("{INSTALLED}/Contents/MacOS/{EXE}")
+        }
+
         #[test]
         fn plist_escapes_the_path_and_runs_at_load() {
             let text = plist("/Applications/Live & <Capsule>.app/Contents/MacOS/livecapsule");
@@ -121,6 +295,135 @@ mod imp {
             ));
             assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
             assert!(text.contains("<string>com.techyminati.livecapsule</string>"));
+        }
+
+        #[test]
+        fn escaped_path_comes_back_unchanged() {
+            let path = "/Users/a&b/<x>/\"y\"/it's/100%/livecapsule";
+            assert_eq!(program_of(&plist(path)).as_deref(), Some(path));
+        }
+
+        #[test]
+        fn unknown_entity_is_not_read() {
+            let text = plist("/a/b").replace("<string>/a/b</string>", "<string>/a&nbsp;b</string>");
+            assert_eq!(program_of(&text), None);
+        }
+
+        #[test]
+        fn translocated_copy_gives_the_original_download() {
+            let original = |bundle: &Path| {
+                (bundle == Path::new(TRANSLOCATED).ancestors().nth(3)?)
+                    .then(|| PathBuf::from(DOWNLOAD))
+            };
+            let exists = |p: &Path| p == Path::new(DOWNLOAD).join("Contents/MacOS").join(EXE);
+            let home = Path::new("/Users/someone");
+            assert_eq!(
+                choose_program(Path::new(TRANSLOCATED), home, original, exists),
+                Some(Path::new(DOWNLOAD).join("Contents/MacOS").join(EXE))
+            );
+        }
+
+        #[test]
+        fn translocated_copy_without_original_uses_applications() {
+            let exists = |p: &Path| p == Path::new(&installed());
+            let home = Path::new("/Users/someone");
+            assert_eq!(
+                choose_program(Path::new(TRANSLOCATED), home, |_| None, exists),
+                Some(PathBuf::from(installed()))
+            );
+        }
+
+        #[test]
+        fn disk_image_prefers_the_applications_copy() {
+            let image = "/Volumes/LiveCapsule/LiveCapsule.app/Contents/MacOS/livecapsule";
+            let home = Path::new("/Users/someone");
+            let original = |_: &Path| panic!("no original for a disk image");
+            assert_eq!(
+                choose_program(Path::new(image), home, original, |p| p
+                    == Path::new(&installed())),
+                Some(PathBuf::from(installed()))
+            );
+            assert_eq!(
+                choose_program(Path::new(image), home, original, |_| false),
+                None
+            );
+        }
+
+        #[test]
+        fn nothing_known_gives_no_path() {
+            let home = Path::new("/Users/someone");
+            assert_eq!(
+                choose_program(Path::new(TRANSLOCATED), home, |_| None, |_| false),
+                None
+            );
+        }
+
+        #[test]
+        fn copy_that_is_not_temporary_is_its_own_path() {
+            let exe =
+                Path::new("/Users/someone/Downloads/LiveCapsule.app/Contents/MacOS/livecapsule");
+            let home = Path::new("/Users/someone");
+            assert_eq!(
+                choose_program(exe, home, |_| None, |_| false),
+                Some(exe.to_path_buf())
+            );
+        }
+
+        #[test]
+        fn healthy_agent_is_left_alone() {
+            let text = plist(&installed());
+            let lasting = PathBuf::from(
+                "/Users/someone/Downloads/LiveCapsule.app/Contents/MacOS/livecapsule",
+            );
+            assert_eq!(
+                repaired_agent(&text, Some(&lasting), |_| true),
+                Repair::Keep
+            );
+        }
+
+        #[test]
+        fn dead_or_translocated_agent_is_repaired() {
+            let lasting = PathBuf::from(installed());
+            let dead = plist(TRANSLOCATED);
+            assert_eq!(
+                repaired_agent(&dead, Some(&lasting), |_| false),
+                Repair::Rewrite(plist(&installed()))
+            );
+            // The translocated copy still exists while it runs, but not after a restart.
+            assert_eq!(
+                repaired_agent(&dead, Some(&lasting), |_| true),
+                Repair::Rewrite(plist(&installed()))
+            );
+        }
+
+        #[test]
+        fn agent_without_a_lasting_path_is_left_for_a_warning() {
+            assert_eq!(
+                repaired_agent(&plist(TRANSLOCATED), None, |_| false),
+                Repair::NoLastingPath
+            );
+        }
+
+        #[test]
+        fn file_we_cannot_read_is_not_touched() {
+            let text = "<plist><dict><key>Label</key><string>com.techyminati.livecapsule</string></dict></plist>";
+            assert_eq!(repaired_agent(text, None, |_| false), Repair::Keep);
+            assert_eq!(repaired_agent("not ours", None, |_| false), Repair::Keep);
+        }
+
+        #[test]
+        fn repair_rewrites_the_file_in_the_test_folder() {
+            let home = crate::paths::test_dir("repair");
+            let path = agent_path(&home);
+            fs::create_dir_all(path.parent().expect("folder")).expect("create");
+            fs::write(&path, plist(TRANSLOCATED)).expect("write");
+            let exe = PathBuf::from(installed());
+            repair_agent(&home, &exe).expect("repair");
+            assert_eq!(
+                fs::read_to_string(&path).expect("read"),
+                plist(&installed())
+            );
+            let _ = fs::remove_dir_all(&home);
         }
 
         #[test]
@@ -383,5 +686,5 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::rename;
+pub use imp::update_agent;
 pub use imp::{is_enabled, set_enabled};
