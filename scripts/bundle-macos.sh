@@ -50,6 +50,7 @@ install -m 644 "$plist_template" "$app/Contents/Info.plist"
 install -m 644 "$icon" "$app/Contents/Resources/icon.icns"
 install -m 644 "$license" "$app/Contents/Resources/LICENSE"
 install -m 644 "$ofl" "$app/Contents/Resources/Inter-OFL.txt"
+"$root/scripts/build-sudo-module.sh" "$app/Contents/Frameworks/pam_livecapsule.so"
 
 /usr/libexec/PlistBuddy \
     -c "Set :CFBundleShortVersionString $version" \
@@ -87,6 +88,7 @@ else
 fi
 
 sign "$app/Contents/Frameworks/libcapsule_mediaremote.dylib"
+sign "$app/Contents/Frameworks/pam_livecapsule.so"
 sign "$app"
 codesign --verify --deep --strict "$app"
 # What macOS will know the app by.
