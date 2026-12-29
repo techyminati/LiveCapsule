@@ -425,12 +425,11 @@ impl Card {
                 glyph::draw(&mut pixmap, lock, center, 2.2, Color::WHITE, ts);
             }
             _ => {
-                let (scan, elapsed) = match step {
-                    SudoStep::Allowed => (Scan::Success, elapsed),
-                    SudoStep::Failed => (Scan::Failure, elapsed),
-                    _ => (Scan::Still, Duration::ZERO),
+                let scan = match step {
+                    SudoStep::Allowed => Scan::Success,
+                    SudoStep::Failed => Scan::Failure,
+                    _ => Scan::Still,
                 };
-                let elapsed = if reduced { scan.length() } else { elapsed };
                 let breath = if step == SudoStep::Scanning && !reduced {
                     let turn = elapsed.as_secs_f32() / BREATH * std::f32::consts::TAU;
                     0.5 - 0.5 * turn.cos()
@@ -439,7 +438,8 @@ impl Card {
                 };
                 let side = SIDE * (1.0 - 0.03 * breath);
                 let square = Rect::new(center.0 - side / 2.0, center.1 - side / 2.0, side, side);
-                animation::draw(&mut pixmap, scan, elapsed, square, ts);
+                let at = if reduced { scan.length() } else { elapsed };
+                animation::draw(&mut pixmap, scan, at, square, ts);
                 if breath > 0.0 {
                     let dim = (0.35 * breath * 255.0) as u8;
                     if let Some(path) = shape::continuous_rect(square, 1.0) {

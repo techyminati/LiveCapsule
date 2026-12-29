@@ -71,7 +71,7 @@ After that, when you run something with `sudo`:
 It always asks you to click Allow, because any program can call `sudo` while you happen to be sitting in front of the
 camera. Read the command before you allow it. If you didn't start anything, click Use Password.
 
-- To type your password as usual, press Return, type it and press Return, or click Use Password.
+- You can always type your password instead: just type it in the terminal and press Return.
 - If it doesn't recognize you, or you don't answer for 30 seconds, the terminal asks for your password.
 - It does the same when LiveCapsule isn't running, the screen is locked, or you're not at a trusted place.
 - It doesn't work over ssh, where you need your password.

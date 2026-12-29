@@ -123,7 +123,7 @@ pub struct IslandView {
     face: face::Face,
     enrolling: enrolling::Card,
     sudo: sudo::Card,
-    /// Who has it: `true` for the face unlock, `false` for the card.
+    /// Who has it, if not the island itself.
     taken: Option<Owner>,
     /// Behind someone else's fullscreen window.
     covered: bool,
