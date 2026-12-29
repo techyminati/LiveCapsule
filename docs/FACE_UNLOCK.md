@@ -35,8 +35,13 @@ If it doesn't work, open the Face Unlock menu. Its first line says what is missi
   worries you, set Spoof Check to Heavy, or leave it off.
 - Your face never leaves your computer. No pictures are saved, only a list of numbers made from them, and that is
   encrypted. So is your password. On Linux no password is saved at all.
-- Each time LiveCapsule starts, you confirm once that it's you, with Touch ID, Windows Hello or your password.
-- Your password, PIN and fingerprint keep working as before. After a restart of the computer you always need those first.
+- You confirm that it's you, with Touch ID, Windows Hello or your password, when you set face unlock up or switch it
+  on, and again after 30 days without using it (or what you chose). Not at each start of LiveCapsule, so face unlock
+  works right after you log in.
+- That means logging in to your account is what protects the key to your faces and password. It is in your login
+  keychain on a Mac, sealed for your account on Windows, and in your keyring, or a file only your account can read, on
+  Linux. A computer that logs in by itself, without a password, opens it too.
+- Your password, PIN and fingerprint keep working as before.
 - With face unlock on, updates don't install by themselves. You get the reminder and decide.
 
 ## macOS

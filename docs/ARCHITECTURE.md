@@ -103,9 +103,11 @@ turns it on or adds a face, none of it runs: no thread, no camera, no key.
 | Windows | The password, over a pipe that only SYSTEM can open, to `capsule-signin` in LogonUI | DPAPI, after Windows Hello or the password |
 | Linux | `UnlockSession` of logind, no password | Secret Service or a private file, after polkit |
 
-The faces and the password are encrypted with a key that is in memory only while the vault is open. That takes a proof
-of who the person is, once per start of the app and again after the chosen number of days without an unlock. Pictures
-are never written down, and nothing about a face is logged.
+The faces and the password are encrypted with a key that is in memory only while the vault is open. The person proves
+who they are when the face unlock is set up or switched on, and again after the chosen number of days without an unlock.
+The time of the last use is kept next to the faces, sealed with that key, so a start of the app within those days opens
+the vault without asking. A computer that logs in by itself therefore opens it too. Pictures are never written down, and
+nothing about a face is logged.
 
 `places.rs` can limit it to trusted Wi-Fi networks and locations. While it does not know where it is, such as right
 after waking up, it does not unlock.
