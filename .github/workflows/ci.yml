@@ -60,6 +60,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p capsule-platform --locked -- --ignored a_published_release
 
+  # Needs none of the app, so it answers long before the builds do.
+  sudo:
+    name: face unlock for sudo
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test the module and its installer
+        run: scripts/test-sudo-module.sh
+      # Changes the runner's PAM setup and makes a user, so it runs here only.
+      - name: Test sudo with the module
+        run: scripts/test-sudo-end-to-end.sh
+
   build:
     name: build ${{ matrix.id }}
     runs-on: ${{ matrix.os }}
@@ -232,15 +245,6 @@ jobs:
           scripts/bundle-dmg.sh dist/app/LiveCapsule.app "$VERSION" dist
           rm -rf dist/app dist/livecapsule dist/libcapsule_mediaremote.dylib
           rm -rf "$RUNNER_TEMP/signing"
-
-      - name: Test face unlock for sudo
-        if: matrix.kind == 'macos'
-        run: scripts/test-sudo-module.sh
-
-      # Changes the runner's PAM setup and makes a user, so it runs here only.
-      - name: Test sudo with the module
-        if: matrix.kind == 'macos'
-        run: scripts/test-sudo-end-to-end.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

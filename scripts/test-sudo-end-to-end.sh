@@ -23,6 +23,10 @@ file=/etc/pam.d/sudo_local
 # Readable by the new user, which the runner's own folders are not.
 work=$(mktemp -d /tmp/lce.XXXXXX)
 chmod 1777 "$work"
+cd "$work"
+# The one in /usr/bin only looks for this one, and that can take a new user
+# longer than the test waits.
+python=$(/usr/bin/python3 -I -c 'import sys; print(sys.executable)')
 app=''
 
 fail() {
@@ -68,12 +72,14 @@ start_app() {
     [ -z "$app" ] || sudo kill "$app" 2>/dev/null || true
     marks=$(mktemp -d "$work/marks.XXXXXX")
     chmod 1777 "$marks"
-    as_user /usr/bin/python3 -I "$work/driver.py" app "$1" "$marks" &
+    as_user "$python" -I "$work/driver.py" app "$1" "$marks" &
     app=$!
-    for _ in $(seq 100); do
+    for _ in $(seq 600); do
         [ -f "$marks/ready" ] && return
         sleep 0.1
     done
+    ps -axo pid,etime,user,command | grep -F "$work" >&2 || true
+    ls -la "$marks" >&2
     fail "the fake app did not start"
 }
 
@@ -81,13 +87,13 @@ sudo /bin/sh -c "$setup" livecapsule install "$work/module.so" "$user"
 
 echo "the right password from the app"
 start_app "$password"
-as_user /usr/bin/python3 -I "$work/driver.py" sudo ||
+as_user "$python" -I "$work/driver.py" sudo ||
     fail "sudo did not take the password of the app"
 [ -f "$marks/asked" ] || fail "the module did not ask the app"
 
 echo "a wrong password from the app"
 start_app "not-$password"
-as_user /usr/bin/python3 -I "$work/driver.py" sudo "$password" ||
+as_user "$python" -I "$work/driver.py" sudo "$password" ||
     fail "sudo did not fall back to its own prompt"
 [ -f "$marks/asked" ] || fail "the module did not ask the app"
 
