@@ -63,6 +63,8 @@ const PROOF_GAP: Duration = Duration::from_millis(500);
 const FRAME_POLL: Duration = Duration::from_millis(15);
 const LOCK_POLL: Duration = Duration::from_millis(500);
 const IDLE_POLL: Duration = Duration::from_secs(60);
+/// How far in the future the last use may seem, after the clock was set back.
+const CLOCK_DRIFT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How alike two faces must be, for each [`FaceMatch`].
 #[derive(Debug, Clone, Copy)]
@@ -211,6 +213,9 @@ pub enum Command {
     SetPassword,
     /// Has the system ask for the camera.
     AskForCamera,
+    /// At the start: opens the vault without a question if it was used lately,
+    /// and does what [`Command::OpenVault`] does if not.
+    Resume,
     /// Asks the person to prove who they are, once the screen is not locked.
     OpenVault,
     CloseVault,
@@ -646,6 +651,14 @@ impl Core {
                     self.fail("the camera is not allowed".into());
                 }
             }
+            Command::Resume => {
+                if self.reopen_vault() {
+                    self.load_vision();
+                    self.sync();
+                } else {
+                    self.command(Command::OpenVault);
+                }
+            }
             // Nobody can answer behind the lock screen.
             Command::OpenVault if self.parts.lock.is_locked() => self.open_later = true,
             Command::OpenVault => {
@@ -694,6 +707,8 @@ impl Core {
     }
 
     fn open_vault(&mut self, reason: &str) -> bool {
+        // One left unused too long is closed first, so that it asks.
+        self.sync();
         match self.parts.vault.open(reason) {
             Ok(()) => {}
             // Whoever canceled knows.
@@ -706,9 +721,47 @@ impl Core {
                 return false;
             }
         }
-        self.used = Some(self.clock.wall());
+        self.touch();
         self.sync();
         true
+    }
+
+    /// Without asking, which may happen behind the lock screen too.
+    fn reopen_vault(&mut self) -> bool {
+        // With nothing kept, the key is not even read.
+        if !self.store.has_used() {
+            return false;
+        }
+        if let Err(e) = self.parts.vault.reopen() {
+            log::warn!("face unlock: {e}");
+            return false;
+        }
+        let now = self.clock.wall();
+        if let Some(used) = self.store.used(&*self.parts.vault) {
+            if used.duration_since(now).unwrap_or_default() <= CLOCK_DRIFT {
+                if !self.unused_too_long(used, now) {
+                    self.used = Some(used);
+                    return true;
+                }
+                self.store.forget_used();
+            }
+        }
+        self.parts.vault.close();
+        false
+    }
+
+    /// The vault is put to use. Kept on disk, so that a restart goes on counting.
+    fn touch(&mut self) {
+        let now = self.clock.wall();
+        self.used = Some(now);
+        if let Err(e) = self.store.set_used(&*self.parts.vault, now) {
+            log::warn!("face unlock: cannot keep when it was last used: {e}");
+        }
+    }
+
+    fn unused_too_long(&self, used: SystemTime, now: SystemTime) -> bool {
+        let limit = Duration::from_secs(u64::from(self.settings.idle_days) * 24 * 60 * 60);
+        !limit.is_zero() && now.duration_since(used).unwrap_or_default() >= limit
     }
 
     fn close_vault(&mut self) {
@@ -716,6 +769,7 @@ impl Core {
         self.disarm();
         self.parts.vault.close();
         self.store.forget();
+        self.store.forget_used();
         self.used = None;
     }
 
@@ -742,11 +796,10 @@ impl Core {
         if open {
             let now = self.clock.wall();
             let used = *self.used.get_or_insert(now);
-            let limit = Duration::from_secs(u64::from(self.settings.idle_days) * 24 * 60 * 60);
-            let idle = now.duration_since(used).unwrap_or_default();
-            if !limit.is_zero() && idle >= limit {
+            if self.unused_too_long(used, now) {
                 log::info!("face unlock: closing the vault, unused for too long");
                 self.parts.vault.close();
+                self.store.forget_used();
                 self.changed = true;
                 open = false;
             }
@@ -1327,7 +1380,7 @@ impl Core {
         let now = self.clock.now();
         match result {
             Ok(()) => {
-                self.used = Some(self.clock.wall());
+                self.touch();
                 self.error = None;
                 self.hold_until = Some(now + SUCCESS_HOLD);
                 let _ = self.events.send(PlatformEvent::FaceUnlocked);

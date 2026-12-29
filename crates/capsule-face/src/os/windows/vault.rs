@@ -2,8 +2,9 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! A random key that DPAPI keeps for this Windows user, handed out only after
-//! the person has proven who they are, and AES-GCM for what is sealed with it.
+//! A random key that DPAPI keeps for this Windows user, handed out after the
+//! person has proven who they are, or without asking when they did so lately,
+//! and AES-GCM for what is sealed with it.
 //!
 //! The proof is the app's own rule: DPAPI would give the key to any program of
 //! the same user.
@@ -48,7 +49,7 @@ const WRONG_PASSWORDS: u32 = 3;
 
 type Key = Zeroizing<[u8; KEY]>;
 
-/// Shared by every handle to the vault: one proof per run of the app.
+/// Shared by every handle to the vault.
 static OPEN: Mutex<Option<Key>> = Mutex::new(None);
 /// Held while asking, so that two callers do not show two dialogs.
 static ASKING: Mutex<()> = Mutex::new(());
@@ -553,22 +554,29 @@ fn key() -> Result<Key, VaultError> {
     lock(&OPEN).clone().ok_or(VaultError::Closed)
 }
 
+/// Loads the key once `proof` has passed, unless open already.
+fn open_after(proof: impl FnOnce() -> Result<(), VaultError>) -> Result<(), VaultError> {
+    let _asking = lock(&ASKING);
+    if lock(&OPEN).is_some() {
+        return Ok(());
+    }
+    proof()?;
+    let key = load_key()?;
+    *lock(&OPEN) = Some(key);
+    Ok(())
+}
+
 impl Vault for System {
     fn is_open(&self) -> bool {
         lock(&OPEN).is_some()
     }
 
     fn open(&self, reason: &str) -> Result<(), VaultError> {
-        let _asking = lock(&ASKING);
-        if self.is_open() {
-            return Ok(());
-        }
-        if !prove(reason) {
-            return Err(VaultError::Refused);
-        }
-        let key = load_key()?;
-        *lock(&OPEN) = Some(key);
-        Ok(())
+        open_after(|| prove(reason).then_some(()).ok_or(VaultError::Refused))
+    }
+
+    fn reopen(&self) -> Result<(), VaultError> {
+        open_after(|| Ok(()))
     }
 
     fn close(&self) {

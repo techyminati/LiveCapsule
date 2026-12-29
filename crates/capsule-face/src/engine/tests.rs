@@ -19,6 +19,7 @@ use std::{
 const OWNER: [f32; 3] = [1.0, 0.0, 0.0];
 const STRANGER: [f32; 3] = [0.0, 1.0, 0.0];
 const MODEL: &str = "fake-1";
+const DAY: u64 = 24 * 60 * 60;
 
 type Hook = Box<dyn FnOnce(&mut World) + Send>;
 type Break = (&'static str, fn(&mut Rig));
@@ -44,6 +45,9 @@ struct World {
     // The vault.
     open: bool,
     refuses: bool,
+    /// How often the person was asked who they are.
+    asked: usize,
+    reopen_fails: bool,
     password: Option<Vec<u8>>,
     // The camera and who is in front of it.
     camera_unasked: bool,
@@ -145,8 +149,20 @@ impl Vault for Fake {
     }
     fn open(&self, _: &str) -> Result<(), VaultError> {
         let mut world = self.world();
+        if world.open {
+            return Ok(());
+        }
+        world.asked += 1;
         if world.refuses {
             return Err(VaultError::Refused);
+        }
+        world.open = true;
+        Ok(())
+    }
+    fn reopen(&self) -> Result<(), VaultError> {
+        let mut world = self.world();
+        if world.reopen_fails {
+            return Err(VaultError::Other("no keychain".into()));
         }
         world.open = true;
         Ok(())
@@ -290,6 +306,57 @@ fn settings() -> FaceSettings {
     }
 }
 
+/// An engine over the fakes, as one start of the app has it.
+fn core(
+    fake: &Fake,
+    folder: &std::path::Path,
+    events: Sender<PlatformEvent>,
+    messages: Receiver<Message>,
+) -> Core {
+    let (vision, camera, watch) = (fake.clone(), fake.clone(), fake.clone());
+    let (unasked, asks) = (fake.clone(), fake.clone());
+    let parts = Parts {
+        lock: Arc::new(fake.clone()),
+        vault: Arc::new(fake.clone()),
+        places: Arc::new(fake.clone()),
+        vision: Box::new(move || Ok(Arc::new(vision.clone()))),
+        camera: Box::new(move |id| {
+            camera.hook(|w| w.on_open.take());
+            let mut world = camera.world();
+            world.asked_for = id.map(Into::into);
+            if world.camera_error {
+                return Err("no camera".into());
+            }
+            world.opened += 1;
+            world.cameras_on += 1;
+            world.watchers = 0;
+            Ok(Box::new(FakeCamera(camera.clone())))
+        }),
+        camera_unasked: Box::new(move || unasked.world().camera_unasked),
+        camera_access: Box::new(move || {
+            let mut world = asks.world();
+            world.camera_unasked = false;
+            world.camera_answer
+        }),
+        liveness: Box::new(move |_| {
+            let mut world = watch.world();
+            world.watchers += 1;
+            let first = world.watchers == 1;
+            drop(world);
+            Box::new(FakeWatch(watch.clone(), first))
+        }),
+        thresholds: Thresholds::default(),
+        folder: folder.to_path_buf(),
+    };
+    Core::new(
+        parts,
+        events,
+        messages,
+        Arc::default(),
+        Box::new(fake.clone()),
+    )
+}
+
 struct Rig {
     core: Core,
     fake: Fake,
@@ -336,6 +403,8 @@ impl Rig {
             heard: Vec::new(),
             open: true,
             refuses: false,
+            asked: 0,
+            reopen_fails: false,
             password: Some(b"secret".to_vec()),
             camera_unasked: false,
             camera_answer: Access::Granted,
@@ -358,48 +427,7 @@ impl Rig {
         })));
         let folder = Folder::new();
         enroll_owner(&folder, &fake, MODEL);
-        let (vision, camera, watch) = (fake.clone(), fake.clone(), fake.clone());
-        let (unasked, asks) = (fake.clone(), fake.clone());
-        let parts = Parts {
-            lock: Arc::new(fake.clone()),
-            vault: Arc::new(fake.clone()),
-            places: Arc::new(fake.clone()),
-            vision: Box::new(move || Ok(Arc::new(vision.clone()))),
-            camera: Box::new(move |id| {
-                camera.hook(|w| w.on_open.take());
-                let mut world = camera.world();
-                world.asked_for = id.map(Into::into);
-                if world.camera_error {
-                    return Err("no camera".into());
-                }
-                world.opened += 1;
-                world.cameras_on += 1;
-                world.watchers = 0;
-                Ok(Box::new(FakeCamera(camera.clone())))
-            }),
-            camera_unasked: Box::new(move || unasked.world().camera_unasked),
-            camera_access: Box::new(move || {
-                let mut world = asks.world();
-                world.camera_unasked = false;
-                world.camera_answer
-            }),
-            liveness: Box::new(move |_| {
-                let mut world = watch.world();
-                world.watchers += 1;
-                let first = world.watchers == 1;
-                drop(world);
-                Box::new(FakeWatch(watch.clone(), first))
-            }),
-            thresholds: Thresholds::default(),
-            folder: folder.0.clone(),
-        };
-        let core = Core::new(
-            parts,
-            events,
-            messages,
-            Arc::default(),
-            Box::new(fake.clone()),
-        );
+        let core = core(&fake, &folder.0, events, messages);
         let mut rig = Self {
             core,
             fake,
@@ -412,6 +440,39 @@ impl Rig {
 
     fn world(&self) -> MutexGuard<'_, World> {
         self.fake.world()
+    }
+
+    /// The app quits and starts again, with the vault closed.
+    fn restart(&mut self, settings: FaceSettings) {
+        let (inbox, messages) = mpsc::channel();
+        let (events, seen) = mpsc::channel();
+        {
+            let mut world = self.world();
+            world.inbox = inbox;
+            world.open = false;
+            world.asked = 0;
+        }
+        self.core = core(&self.fake, &self.folder.0, events, messages);
+        self.events = seen;
+        self.send(Command::Settings(settings));
+        self.send(Command::Resume);
+    }
+
+    /// Set up by someone who was asked who they are.
+    fn set_up() -> Self {
+        let mut rig = Self::new();
+        rig.send(Command::CloseVault);
+        rig.send(Command::OpenVault);
+        rig
+    }
+
+    fn used_file(&self) -> PathBuf {
+        self.folder.0.join("used.sealed")
+    }
+
+    fn pass_days(&mut self, days: u64) {
+        self.world().wall += Duration::from_secs(days * DAY);
+        self.core.step();
     }
 
     fn send(&mut self, command: Command) {
@@ -1354,4 +1415,120 @@ fn a_permission_given_in_the_settings_is_noticed() {
         rig.events.try_iter().last(),
         Some(PlatformEvent::FaceChanged)
     );
+}
+
+#[test]
+fn a_start_after_a_recent_use_asks_nothing() {
+    let mut rig = Rig::set_up();
+    rig.restart(settings());
+    assert_eq!(rig.world().asked, 0);
+    assert!(rig.status().vault_open);
+    assert_eq!(rig.status().missing, []);
+    rig.lock_and_look();
+    assert_eq!(rig.typed(), 1);
+}
+
+#[test]
+fn a_start_asks_without_a_time_it_can_trust() {
+    let cases: [Break; 5] = [
+        ("never kept", |r| fs::remove_file(r.used_file()).unwrap()),
+        ("unreadable", |r| {
+            fs::write(r.used_file(), b"garbage").unwrap()
+        }),
+        ("too old", |r| {
+            r.world().wall += Duration::from_secs(30 * DAY)
+        }),
+        ("from the future", |r| {
+            r.world().wall -= Duration::from_secs(2 * DAY)
+        }),
+        ("the key does not load", |r| r.world().reopen_fails = true),
+    ];
+    for (case, break_it) in cases {
+        let mut rig = Rig::set_up();
+        break_it(&mut rig);
+        rig.world().refuses = true;
+        rig.restart(settings());
+        assert_eq!(rig.world().asked, 1, "{case}");
+        assert!(!rig.status().vault_open, "{case}");
+    }
+}
+
+#[test]
+fn a_clock_set_back_a_little_is_forgiven() {
+    let mut rig = Rig::set_up();
+    rig.world().wall -= Duration::from_secs(DAY / 2);
+    rig.restart(settings());
+    assert_eq!(rig.world().asked, 0);
+    assert!(rig.status().vault_open);
+}
+
+#[test]
+fn days_without_an_unlock_count_across_starts() {
+    let mut rig = Rig::set_up();
+    rig.pass_days(29);
+    rig.restart(settings());
+    assert_eq!(rig.world().asked, 0);
+    rig.pass_days(2);
+    assert!(!rig.world().open);
+    assert!(!rig.used_file().exists());
+}
+
+#[test]
+fn an_unlock_starts_the_count_again() {
+    let mut rig = Rig::set_up();
+    rig.pass_days(20);
+    rig.lock_and_look();
+    assert_eq!(rig.typed(), 1);
+    rig.unlock_by_hand();
+    rig.pass_days(20);
+    rig.restart(settings());
+    assert_eq!(rig.world().asked, 0);
+    assert!(rig.status().vault_open);
+}
+
+#[test]
+fn with_no_limit_only_the_file_must_be_there() {
+    let forever = FaceSettings {
+        idle_days: 0,
+        ..settings()
+    };
+    let mut rig = Rig::set_up();
+    rig.world().wall += Duration::from_secs(365 * DAY);
+    rig.restart(forever);
+    assert_eq!(rig.world().asked, 0);
+    assert!(rig.status().vault_open);
+    fs::remove_file(rig.used_file()).unwrap();
+    rig.restart(forever);
+    assert_eq!(rig.world().asked, 1);
+}
+
+#[test]
+fn switching_off_and_resetting_forget_the_last_use() {
+    for command in [Command::CloseVault, Command::Reset] {
+        let mut rig = Rig::set_up();
+        assert!(rig.used_file().exists());
+        rig.send(command);
+        assert!(!rig.used_file().exists());
+        rig.restart(settings());
+        assert_eq!(rig.world().asked, 1);
+    }
+}
+
+#[test]
+fn a_start_behind_the_lock_screen_opens_quietly_or_asks_afterwards() {
+    let mut rig = Rig::set_up();
+    rig.world().locked = true;
+    rig.restart(settings());
+    assert!(rig.status().vault_open);
+    assert_eq!(rig.world().asked, 0);
+
+    fs::remove_file(rig.used_file()).unwrap();
+    rig.restart(settings());
+    rig.pass(2000);
+    assert_eq!(rig.world().asked, 0);
+    assert!(!rig.status().vault_open);
+    rig.unlock_by_hand();
+    rig.pass(1000);
+    assert_eq!(rig.world().asked, 1);
+    assert!(rig.status().vault_open);
 }

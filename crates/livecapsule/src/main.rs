@@ -332,8 +332,9 @@ impl App {
         if let Some(version) = release.filter(|_| self.settings.check_for_updates) {
             self.note_reminded(&version, &time);
             self.record.settle(&time);
-            // After a restart the person has to prove who they are again, so
-            // that only happens when they ask for it.
+            // A new version may need the person, to allow something again, with
+            // nobody there to see it at the lock screen. So with face unlock on,
+            // an update only happens when they ask for it.
             let alone = !self.settings.face.enabled;
             let unasked = self.record.takes_care(
                 &self.settings,

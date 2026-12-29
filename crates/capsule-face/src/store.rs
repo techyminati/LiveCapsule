@@ -2,7 +2,8 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! The enrolled faces: one file, sealed by the [`Vault`].
+//! The enrolled faces: one file, sealed by the [`Vault`]. Next to it, when the
+//! vault was last put to use, sealed too so that only its key can set it.
 
 use crate::{
     vault::{Vault, VaultError},
@@ -14,11 +15,12 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
 const FILE: &str = "faces.sealed";
+const USED: &str = "used.sealed";
 const VERSION: u32 = 1;
 
 // Neither type is `Debug`: an embedding must not end up in a log.
@@ -232,6 +234,38 @@ impl Store {
                 Ok(())
             }
         }
+    }
+
+    pub fn has_used(&self) -> bool {
+        self.used_path().is_file()
+    }
+
+    /// `None` when it was never kept, or cannot be read with this key.
+    pub fn used(&self, vault: &dyn Vault) -> Option<SystemTime> {
+        let plain = vault.unseal(&fs::read(self.used_path()).ok()?).ok()?;
+        let seconds = u64::from_le_bytes(plain.bytes().try_into().ok()?);
+        UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+    }
+
+    pub fn set_used(&self, vault: &dyn Vault, at: SystemTime) -> Result<(), StoreError> {
+        let seconds = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let sealed = vault
+            .seal(&seconds.to_le_bytes())
+            .map_err(StoreError::Vault)?;
+        write_atomically(&self.used_path(), &sealed).map_err(StoreError::Io)
+    }
+
+    pub fn forget_used(&self) {
+        match fs::remove_file(self.used_path()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                log::warn!("cannot delete when face unlock was last used: {e}");
+            }
+            _ => {}
+        }
+    }
+
+    fn used_path(&self) -> PathBuf {
+        self.path.with_file_name(USED)
     }
 
     /// Memory changes only once the file has.

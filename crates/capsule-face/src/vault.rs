@@ -2,8 +2,9 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! Keeps the password and the embeddings, readable only after the person has
-//! proven who they are once since the app started.
+//! Keeps the password and the embeddings. The person proves who they are to set
+//! it up, and again after long without an unlock. In between, a start of the
+//! app opens it without asking.
 
 use crate::os;
 use std::{fmt, sync::Arc};
@@ -54,6 +55,9 @@ pub trait Vault: Send + Sync {
     /// dialog, unless open already. `reason` completes "LiveCapsule wants to".
     /// Blocks.
     fn open(&self, reason: &str) -> Result<(), VaultError>;
+    /// Opens without asking who is there. Only for a person who proved it
+    /// lately, which is the caller's to check.
+    fn reopen(&self) -> Result<(), VaultError>;
     /// Forgets the key.
     fn close(&self);
     fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>, VaultError>;

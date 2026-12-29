@@ -130,6 +130,9 @@ impl Vault for Fake {
     fn open(&self, _: &str) -> Result<(), VaultError> {
         Ok(())
     }
+    fn reopen(&self) -> Result<(), VaultError> {
+        Ok(())
+    }
     fn close(&self) {}
     fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>, VaultError> {
         Ok(bytes.to_vec())

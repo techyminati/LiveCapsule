@@ -98,8 +98,8 @@ impl FaceUnlock {
             looked: None,
         };
         if settings.enabled && face.start(settings) {
-            // The key is only ever kept in memory.
-            face.send(Command::OpenVault);
+            // Asks who it is only if the face unlock was not used for long.
+            face.send(Command::Resume);
             face.setup = Some(SetUp::after_start());
         }
         face

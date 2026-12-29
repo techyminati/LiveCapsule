@@ -3,7 +3,8 @@
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
 //! A random key in the login keychain seals everything. It is read into
-//! memory only after the person has proven who they are.
+//! memory after the person has proven who they are, or without asking when they
+//! did so lately.
 //!
 //! The app is signed without a team, so keychain items cannot themselves
 //! demand a fingerprint: the check is this app's own, and the keychain keeps
@@ -128,12 +129,9 @@ impl System {
     }
 }
 
-impl Vault for System {
-    fn is_open(&self) -> bool {
-        self.state().key.is_some()
-    }
-
-    fn open(&self, reason: &str) -> Result<(), VaultError> {
+impl System {
+    /// Loads the key once `proof` has passed, unless open already.
+    fn open_after(&self, proof: impl FnOnce() -> Result<(), VaultError>) -> Result<(), VaultError> {
         let _one_dialog = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
         let closes = {
             let state = self.state();
@@ -142,7 +140,7 @@ impl Vault for System {
             }
             state.closes
         };
-        prove_owner(reason)?;
+        proof()?;
         let key = key()?;
         let password = keychain::read(keychain::PASSWORD)?.map(|sealed| sealed.to_vec());
         let mut state = self.state();
@@ -152,6 +150,20 @@ impl Vault for System {
         state.key = Some(key);
         state.password = password;
         Ok(())
+    }
+}
+
+impl Vault for System {
+    fn is_open(&self) -> bool {
+        self.state().key.is_some()
+    }
+
+    fn open(&self, reason: &str) -> Result<(), VaultError> {
+        self.open_after(|| prove_owner(reason))
+    }
+
+    fn reopen(&self) -> Result<(), VaultError> {
+        self.open_after(|| Ok(()))
     }
 
     fn close(&self) {

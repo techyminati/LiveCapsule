@@ -5,8 +5,9 @@
 //! polkit says who is asking, and the keyring holds the key, or a file only this
 //! account can read where there is no keyring.
 //!
-//! The polkit question keeps this app from using the key unasked. It does not
-//! keep other programs of the same user from reading it.
+//! The polkit question is asked when the face unlock is set up, and after long
+//! without an unlock. It does not keep other programs of the same user from
+//! reading the key.
 
 use super::secrets::{self, Store};
 use crate::linux_pure::keys::{self, Keyring, Plan};
@@ -210,21 +211,34 @@ fn load() -> Result<Key, VaultError> {
     }
 }
 
+impl System {
+    /// Loads the key once `proof` has passed, unless open already.
+    fn open_after(&self, proof: impl FnOnce() -> Result<(), VaultError>) -> Result<(), VaultError> {
+        let _one = hold(&self.opening);
+        if self.is_open() {
+            return Ok(());
+        }
+        proof()?;
+        let key = load()?;
+        *hold(&self.key) = Some(key);
+        Ok(())
+    }
+}
+
 impl Vault for System {
     fn is_open(&self) -> bool {
         hold(&self.key).is_some()
     }
 
     fn open(&self, reason: &str) -> Result<(), VaultError> {
-        let _one = hold(&self.opening);
-        if self.is_open() {
-            return Ok(());
-        }
-        log::debug!("asking to {reason}");
-        authorize()?;
-        let key = load()?;
-        *hold(&self.key) = Some(key);
-        Ok(())
+        self.open_after(|| {
+            log::debug!("asking to {reason}");
+            authorize()
+        })
+    }
+
+    fn reopen(&self) -> Result<(), VaultError> {
+        self.open_after(|| Ok(()))
     }
 
     fn close(&self) {
