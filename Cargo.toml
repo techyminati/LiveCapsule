@@ -8,7 +8,7 @@ members = ["crates/*"]
 default-members = ["crates/livecapsule"]
 
 [workspace.package]
-version = "1.5.1"
+version = "1.6.0"
 edition = "2021"
 license = "LicenseRef-CipherOS-2.0"
 authors = ["Aryan Sinha <techyminati@outlook.com>"]

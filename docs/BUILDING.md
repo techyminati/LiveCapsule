@@ -28,9 +28,9 @@ Build as above, then run the script for your system. The last two values are the
 
 ```sh
 scripts/bundle-macos.sh target/release/livecapsule \
-    target/release/libcapsule_mediaremote.dylib 1.5.1 dist
-scripts/bundle-dmg.sh dist/LiveCapsule.app 1.5.1 dist
-scripts/bundle-deb.sh target/release/livecapsule amd64 1.5.1 dist
+    target/release/libcapsule_mediaremote.dylib 1.6.0 dist
+scripts/bundle-dmg.sh dist/LiveCapsule.app 1.6.0 dist
+scripts/bundle-deb.sh target/release/livecapsule amd64 1.6.0 dist
 ```
 
 The first two must run on macOS. They use `PlistBuddy`, `plutil`, `codesign` and `hdiutil`. `bundle-deb.sh`
@@ -56,6 +56,6 @@ requests from forks, are signed ad hoc. They work, but macOS sees a new app in e
 ## Making a release
 
 The version lives in one place, `Cargo.toml`. Change it there, run `cargo check` so `Cargo.lock` follows,
-and commit both. Then push a tag with the same number, like `v1.5.1`. GitHub builds everything and
+and commit both. Then push a tag with the same number, like `v1.6.0`. GitHub builds everything and
 publishes the release. The changelog is the list of commits since the last version, so write commit titles
-that make sense to people. To see it first, run `scripts/changelog.sh v1.5.1` once you've made the tag.
+that make sense to people. To see it first, run `scripts/changelog.sh v1.6.0` once you've made the tag.
