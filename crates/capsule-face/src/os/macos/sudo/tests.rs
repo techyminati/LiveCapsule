@@ -224,3 +224,11 @@ fn a_long_command_is_seen_to_be_cut() {
         "a command too long to show…"
     );
 }
+
+#[test]
+fn a_request_that_the_module_cut_is_marked() {
+    let words = "y ".repeat(CUT);
+    let full = format!("LCS1\nsudo\0-s\0-p\0{words}");
+    let cut = &full.as_bytes()[..CUT];
+    assert_eq!(parse(cut).as_deref(), Some("a command too long to show…"));
+}

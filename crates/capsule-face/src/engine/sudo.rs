@@ -217,7 +217,7 @@ impl Core {
         question.step = SudoStep::Allowed;
         question.until = now + ALLOWED_HOLD;
         self.end_sudo_scan();
-        self.used = Some(self.clock.wall());
+        self.touch();
         self.error = None;
         self.changed = true;
         self.tell_sudo();

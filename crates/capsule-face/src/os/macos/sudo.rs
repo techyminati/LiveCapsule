@@ -36,8 +36,8 @@ use zeroize::Zeroizing;
 /// Next to the app's settings, where the module looks for it.
 const SOCKET: &str = "sudo.sock";
 const HELLO: &[u8] = b"LCS1\n";
-/// The module cuts `sudo`'s arguments to this.
-const ARGV_LIMIT: usize = 1024;
+/// The module cuts its request to this.
+const CUT: usize = 1024;
 const REQUEST_LIMIT: usize = 4096;
 const REQUEST_TIME: Duration = Duration::from_secs(2);
 const WRITE_TIME: Duration = Duration::from_secs(1);
@@ -284,7 +284,7 @@ fn read(mut stream: &UnixStream) -> Option<String> {
 
 fn parse(request: &[u8]) -> Option<String> {
     let argv = request.strip_prefix(HELLO)?;
-    let truncated = argv.len() >= ARGV_LIMIT;
+    let truncated = request.len() >= CUT;
     let argv = argv.strip_suffix(&[0]).unwrap_or(argv);
     if argv.is_empty() {
         return None;

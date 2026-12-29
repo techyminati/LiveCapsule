@@ -10,6 +10,8 @@
 //! [`PlatformEvent::FaceChanged`].
 
 use capsule_core::{FaceSettings, PlatformEvent};
+#[cfg(target_os = "macos")]
+use capsule_face::sudo;
 use capsule_face::{
     camera::{self, CameraInfo},
     engine::{Command, Engine, Missing, Parts, Status},
@@ -62,7 +64,7 @@ enum Answer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Done {
     Yes,
-    #[allow(dead_code)] // MERGE: drop this once the real call is in.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Canceled,
 }
 
@@ -693,15 +695,18 @@ impl FaceUnlock {
 }
 
 #[cfg(target_os = "macos")]
-fn change_sudo(_on: bool) -> Result<Done, String> {
-    // MERGE: call capsule_face::sudo::install() or remove() here.
-    Err("not connected".into())
+fn change_sudo(on: bool) -> Result<Done, String> {
+    let done = if on { sudo::install() } else { sudo::remove() };
+    match done {
+        Ok(()) => Ok(Done::Yes),
+        Err(error) if error == sudo::CANCELED => Ok(Done::Canceled),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn sudo_installed() -> bool {
-    // MERGE: capsule_face::sudo::installed()
-    false
+    sudo::installed()
 }
 
 /// Only macOS has the part, and only its menu offers it.
