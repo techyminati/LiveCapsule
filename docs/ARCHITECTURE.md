@@ -116,6 +116,13 @@ The pill shows up on the lock screen on macOS only, in a space above it, and onl
 show there: never a song or a meeting. Windows and Linux do not let a window do that, so there the animation plays on
 the desktop once it is unlocked.
 
+On macOS `sudo` can be answered too, if the person turns it on. A small module in `/etc/pam.d/sudo_local`, written in C
+because `sudo` is arm64e, asks the running app over a Unix socket in the person's own folder. It never says yes itself:
+it gets the password back and OpenDirectory checks it, so a program that pretends to be the app gains nothing. The app
+answers only `/usr/bin/sudo` running as root, shows the command on the island, and turns the camera on only after a click
+on Allow. Every failure, a 30 second wait or a press of Return ends in the ordinary password prompt. Passwords are wiped
+from memory on both sides and never logged.
+
 Other programs of the same account can read the screen and press keys already, so they are not what this guards
 against. Someone at the keyboard is, and so is a copy of the disk.
 

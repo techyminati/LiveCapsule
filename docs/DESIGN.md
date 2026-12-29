@@ -198,6 +198,23 @@ straight ahead first. Then every direction the head turns to fills its part of t
 When the ring is full it turns blue, melts into one circle, and the check mark draws itself. One line below says what to
 do, and only one thing at a time. The cross at the top right ends it.
 
+### Sudo
+
+On a Mac a command in Terminal can ask for the face. The card is 309 wide with radius 33, outranks everything but the
+lock screen and a face being added, and shows even while the island is off or behind a full-screen app. Beside a housing
+the content starts below it. On the left is a 52 px picture; beside it the title, 14.5 / 700, and the command in up to
+two lines, 13 / 500 in `#98989d`, ending in an ellipsis.
+
+| State | Height | Picture | Text | Buttons |
+| --- | --- | --- | --- | --- |
+| Asking | 132 | Padlock | "Allow sudo?" and the command | Use Password, Allow (blue) |
+| Scanning | 132 | The face, breathing | "Look at the camera" and the command | Use Password |
+| Allowed | 88 | Rings, then a check mark, for 1.7 s | "Allowed" and the command | |
+| Not recognized | 88 | The face shakes its head, for 4 s | "Not Recognized", "Type your password in the terminal" | |
+
+Buttons are capsules 36 high, 15 from the edge and 8 apart. They ignore a press in the first 500 ms of a state, so that a
+click on its way elsewhere allows nothing. Nothing happens on hover.
+
 In a dark room the edges of the screen light up in a warm white, on macOS, while a scan looks for a face.
 
 With reduced motion nothing swings, spins, or shakes: the states cross-fade.

@@ -6,7 +6,8 @@
 
 # Using LiveCapsule
 
-Everything the pill does, and how to change it. Face unlock has [a page of its own](FACE_UNLOCK.md).
+Everything the pill does, and how to change it. Face unlock has [a page of its own](FACE_UNLOCK.md), which also says how to
+[use it for sudo on a Mac](FACE_UNLOCK.md#use-it-for-sudo-on-a-mac).
 
 ## What it shows
 

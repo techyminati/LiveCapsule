@@ -91,6 +91,8 @@ look at it.
 
 You see the animation on the lock screen on a Mac. On Windows and Linux the lock screen just opens.
 
+On a Mac it can also [answer `sudo` in Terminal](docs/FACE_UNLOCK.md#use-it-for-sudo-on-a-mac), after you click Allow.
+
 It's a convenience, not a stronger lock. LiveCapsule turns away photos and screens where it can tell, but someone
 determined, or someone who looks a lot like you, may get past it. Your password keeps working as before. There's more
 about [how it works and how safe it is](docs/FACE_UNLOCK.md).

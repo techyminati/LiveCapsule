@@ -56,6 +56,34 @@ From version 1.5 on, updates keep all of this. The update from an older version 
 [Updates](UPDATES.md#permissions-on-a-mac). If something is missing when LiveCapsule starts, it asks for it right away, as
 nobody can answer on the lock screen. The first line of the Face Unlock menu also says what's missing.
 
+## Use it for sudo on a Mac
+
+A command in Terminal that asks for your password can take your face instead. It's off until you turn it on: with face
+unlock set up, choose Use for sudo in Terminal in the Face Unlock menu. macOS asks for an administrator once, to add a
+small part to sudo.
+
+After that, when you run something with `sudo`:
+
+1. The island shows the command and asks "Allow sudo?". The camera is off.
+2. Click Allow. Only then does LiveCapsule look for your face.
+3. It recognizes you, and the command runs.
+
+It always asks you to click Allow, because any program can call `sudo` while you happen to be sitting in front of the
+camera. Read the command before you allow it. If you didn't start anything, click Use Password.
+
+- To type your password as usual, press Return, type it and press Return, or click Use Password.
+- If it doesn't recognize you, or you don't answer for 30 seconds, the terminal asks for your password.
+- It does the same when LiveCapsule isn't running, the screen is locked, or you're not at a trusted place.
+- It doesn't work over ssh, where you need your password.
+- The pop-ups of macOS that ask for an administrator still need your password or Touch ID.
+
+Before you delete the app, turn Use for sudo in Terminal off, or choose Reset Face Unlock.
+
+To remove it by hand, keep this order. First delete the lines from `# LiveCapsule begin` to `# LiveCapsule end`, both
+included, from `/etc/pam.d/sudo_local`. Only then delete
+`/Library/PrivilegedHelperTools/com.techyminati.livecapsule.pam.so`. If the file is gone while the line is still there,
+sudo may not start at all.
+
 ## Windows
 
 Windows asks for an administrator once. LiveCapsule then copies `capsule_signin.dll` to `C:\Program Files\LiveCapsule`
