@@ -12,6 +12,7 @@ mod password;
 pub mod places;
 mod sealed;
 mod spacebar;
+pub mod sudo;
 mod typing;
 pub mod vault;
 pub use haptic::haptic;

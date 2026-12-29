@@ -73,6 +73,8 @@ aes-gcm = { version = "0.11", features = ["zeroize"] }
 block2 = "0.6"
 dispatch2 = "0.3"
 getrandom = "0.4"
+# The socket that sudo asks on.
+libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",

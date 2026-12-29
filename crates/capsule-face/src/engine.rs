@@ -66,6 +66,10 @@ const IDLE_POLL: Duration = Duration::from_secs(60);
 /// How far in the future the last use may seem, after the clock was set back.
 const CLOCK_DRIFT: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod sudo;
+use sudo::Question;
+pub use sudo::{Sudo, SudoCaller, SudoRequest};
+
 /// How alike two faces must be, for each [`FaceMatch`].
 #[derive(Debug, Clone, Copy)]
 pub struct Thresholds {
@@ -155,6 +159,8 @@ pub struct Parts {
     pub thresholds: Thresholds,
     /// Where the enrolled faces are kept.
     pub folder: PathBuf,
+    /// Where `sudo` asks to be let through.
+    pub sudo: Arc<dyn Sudo>,
 }
 
 impl Parts {
@@ -172,6 +178,7 @@ impl Parts {
             }),
             liveness: Box::new(|thorough| Box::new(Liveness::new(thorough))),
             thresholds: Thresholds::default(),
+            sudo: sudo::system(&folder),
             folder,
         }
     }
@@ -279,6 +286,7 @@ pub struct Status {
 enum Message {
     Command(Command),
     Lock(LockEvent),
+    Sudo(SudoRequest),
     Shutdown,
 }
 
@@ -293,6 +301,11 @@ impl Engine {
         let status = Arc::new(Mutex::new(Status::default()));
         let (locks, lock_events) = mpsc::channel();
         parts.lock.watch(locks);
+        let asked = inbox.clone();
+        parts.sudo.watch(Box::new(move |request| {
+            // When the thread is gone, dropping the request says no.
+            let _ = asked.send(Message::Sudo(request));
+        }));
         let forward = inbox.clone();
         let shared = status.clone();
         let spawned = thread::Builder::new()
@@ -354,7 +367,17 @@ impl Clock for SystemClock {
     }
 }
 
+/// What a match is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    /// Unlocking the lock screen.
+    Lock,
+    /// Answering `sudo`, on an unlocked screen.
+    Sudo,
+}
+
 struct Scan {
+    purpose: Purpose,
     /// Tells this scan from any that replaced it.
     generation: u64,
     /// `None` until it has been opened. Dropping the scan turns it off.
@@ -372,6 +395,27 @@ struct Scan {
     proof: Option<Box<dyn Watch>>,
     alive: bool,
     light: Option<Decider>,
+}
+
+impl Scan {
+    /// Only asks for a scan: the camera opens on the next step.
+    fn new(purpose: Purpose, generation: u64, now: Instant) -> Self {
+        Self {
+            purpose,
+            generation,
+            camera: None,
+            deadline: now,
+            frame: None,
+            framed: now,
+            place: None,
+            placed: now,
+            wrong_since: None,
+            deny: None,
+            proof: None,
+            alive: false,
+            light: None,
+        }
+    }
 }
 
 struct Enrollment {
@@ -438,6 +482,10 @@ struct Core {
     enrolled_until: Option<Instant>,
     recheck_at: Option<Instant>,
     scan: Option<Scan>,
+    /// What `sudo` is asking, or how it was just answered.
+    question: Option<Question>,
+    /// When a question was last taken back unanswered.
+    withdrawn: Option<Instant>,
     /// The edges of the screen are lit.
     lit: bool,
     enrollment: Option<Enrollment>,
@@ -491,6 +539,8 @@ impl Core {
             enrolled_until: None,
             recheck_at: None,
             scan: None,
+            question: None,
+            withdrawn: None,
             lit: false,
             enrollment: None,
             generation: 0,
@@ -523,6 +573,7 @@ impl Core {
 
     fn step(&mut self) {
         self.drain();
+        self.check_sudo();
         self.timers();
         self.advance_scan();
         self.advance_enrollment();
@@ -568,7 +619,9 @@ impl Core {
             .flatten()
             .map(|at| at.saturating_duration_since(now))
             .min();
-        let poll = if self.watching_lock() {
+        let poll = if self.question.is_some() {
+            Some(sudo::POLL)
+        } else if self.watching_lock() {
             Some(LOCK_POLL)
         } else {
             self.parts.vault.is_open().then_some(IDLE_POLL)
@@ -584,7 +637,10 @@ impl Core {
                 self.answered += 1;
             }
             Message::Lock(event) => self.lock_event(event),
+            Message::Sudo(request) => self.sudo_asked(request),
             Message::Shutdown => {
+                self.put_away_sudo();
+                self.parts.sudo.listen(false);
                 self.scan = None;
                 self.light(false);
                 self.enrollment = None;
@@ -666,7 +722,8 @@ impl Core {
                 self.open_vault("use face unlock");
             }
             Command::CloseVault => self.close_vault(),
-            Command::AllowSudo | Command::DeclineSudo => {}
+            Command::AllowSudo => self.allow_sudo(),
+            Command::DeclineSudo => self.withdraw_sudo(),
         }
     }
 
@@ -693,6 +750,7 @@ impl Core {
             }
         }
         self.space_watched = None;
+        self.parts.sudo.listen(settings.enabled && settings.sudo);
         // Tells the island if its style changed under it.
         self.show(self.phase);
     }
@@ -765,6 +823,7 @@ impl Core {
     }
 
     fn close_vault(&mut self) {
+        self.withdraw_sudo();
         self.end_enrollment();
         self.disarm();
         self.parts.vault.close();
@@ -943,7 +1002,11 @@ impl Core {
     // Triggers.
 
     fn watching_lock(&self) -> bool {
-        self.armed || self.handled || self.retried || self.spent || self.scan.is_some()
+        self.armed || self.handled || self.retried || self.spent || self.lock_scan()
+    }
+
+    fn lock_scan(&self) -> bool {
+        matches!(&self.scan, Some(scan) if scan.purpose == Purpose::Lock)
     }
 
     fn lock_event(&mut self, event: LockEvent) {
@@ -952,7 +1015,10 @@ impl Core {
             self.trigger = Some(event);
         }
         match event {
-            LockEvent::Locked => self.end_enrollment(),
+            LockEvent::Locked => {
+                self.withdraw_sudo();
+                self.end_enrollment();
+            }
             LockEvent::Woke => self.sleeping = false,
             LockEvent::Sleeping => {
                 self.sleeping = true;
@@ -1107,23 +1173,12 @@ impl Core {
         }
         self.generation += 1;
         let now = self.clock.now();
-        self.scan = Some(Scan {
-            generation: self.generation,
-            camera: None,
-            deadline: now,
-            frame: None,
-            framed: now,
-            place: None,
-            placed: now,
-            wrong_since: None,
-            deny: None,
-            proof: None,
-            alive: false,
-            light: None,
-        });
+        self.scan = Some(Scan::new(Purpose::Lock, self.generation, now));
     }
 
+    /// Stops any scan, and takes back what `sudo` has not been answered yet.
     fn end_scan(&mut self) {
+        self.withdraw_sudo();
         self.scan = None;
         if self.phase == FaceScan::Scanning {
             self.show(self.rest());
@@ -1132,7 +1187,10 @@ impl Core {
 
     /// Everything off the lock screen. A success being shown may finish.
     fn disarm(&mut self) {
-        self.scan = None;
+        // A scan for `sudo` has nothing to do with the lock screen.
+        if self.lock_scan() {
+            self.scan = None;
+        }
         self.armed = false;
         self.handled = false;
         self.settle = None;
@@ -1213,13 +1271,15 @@ impl Core {
         let Some(mut scan) = self.scan.take() else {
             return;
         };
+        let purpose = scan.purpose;
         if !self.settings.enabled || !self.parts.vault.is_open() {
-            self.show(self.rest());
-            return;
+            return self.abandoned(purpose);
         }
-        // Again on every step: the camera is for the lock screen only.
-        if !self.parts.lock.is_locked() {
-            return self.released();
+        // Again on every step: the camera is for the screen it was opened for.
+        match (purpose, self.parts.lock.is_locked()) {
+            (Purpose::Lock, false) => return self.released(),
+            (Purpose::Sudo, true) => return self.put_away_sudo(),
+            _ => {}
         }
         let now = self.clock.now();
         let Some(camera) = &scan.camera else {
@@ -1229,31 +1289,32 @@ impl Core {
                     let seconds = self.settings.seconds.clamp(3, 10);
                     scan.deadline = now + Duration::from_secs(seconds.into());
                     scan.framed = now;
-                    scan.light = self
-                        .settings
-                        .edge_light
+                    // The edge light is for the lock screen.
+                    scan.light = (purpose == Purpose::Lock && self.settings.edge_light)
                         .then(|| Decider::new(self.settings.darkness.threshold(), self.lit, now));
                     scan.camera = Some(camera);
-                    self.hold_until = None;
                     self.scan = Some(scan);
                     // The next step reads the inbox before any frame.
-                    self.show(FaceScan::Scanning);
+                    if purpose == Purpose::Lock {
+                        self.hold_until = None;
+                        self.show(FaceScan::Scanning);
+                    }
                 }
                 Err(e) => {
                     self.fail(e);
-                    self.show(self.rest());
+                    self.abandoned(purpose);
                 }
             }
             return;
         };
         if now >= scan.deadline {
-            return self.failed(Failure::NobodyFound);
+            return self.failed(purpose, Failure::NobodyFound);
         }
         let frame = camera.latest().filter(|f| Some(f.id) != scan.frame);
         let Some(frame) = frame else {
             if now.duration_since(scan.framed) >= STALL {
                 self.fail("the camera stopped responding".into());
-                self.show(self.rest());
+                self.abandoned(purpose);
             } else {
                 self.scan = Some(scan);
             }
@@ -1281,6 +1342,7 @@ impl Core {
         let Some(scan) = &mut self.scan else {
             return;
         };
+        let purpose = scan.purpose;
         let now = self.clock.now();
         let faces = vision.faces(frame);
         let least = self.settings.distance.min_width();
@@ -1303,7 +1365,7 @@ impl Core {
             let whole = deny.observe(frame, face);
             let current = scan.proof.as_mut().map(|p| p.observe(frame, face));
             if matches!(whole, Verdict::Denied(_)) || matches!(current, Some(Verdict::Denied(_))) {
-                return self.failed(Failure::Fake);
+                return self.failed(purpose, Failure::Fake);
             }
             if matches!(current.unwrap_or(whole), Verdict::Confirmed(_)) {
                 scan.alive = true;
@@ -1327,7 +1389,7 @@ impl Core {
             // Nothing is kept of an earlier match: this frame is someone else.
             let since = *scan.wrong_since.get_or_insert(now);
             if now.duration_since(since) >= WRONG_FACE_GRACE {
-                self.failed(Failure::WrongFace);
+                self.failed(purpose, Failure::WrongFace);
             }
             return;
         };
@@ -1347,10 +1409,22 @@ impl Core {
             .store
             .matching(&embedding, vision.model(), threshold)
             .is_some_and(|i| i.id == id);
-        if !self.ready() || !still || self.spent {
+        let spent = purpose == Purpose::Lock && self.spent;
+        if !self.ready() || !still || spent {
             return self.end_scan();
         }
-        self.unlock();
+        match purpose {
+            Purpose::Lock => self.unlock(),
+            Purpose::Sudo => self.let_sudo_through(),
+        }
+    }
+
+    /// A scan that cannot go on, without having seen anybody wrong.
+    fn abandoned(&mut self, purpose: Purpose) {
+        match purpose {
+            Purpose::Lock => self.show(self.rest()),
+            Purpose::Sudo => self.sudo_failed(),
+        }
     }
 
     fn unlock(&mut self) {
@@ -1394,8 +1468,11 @@ impl Core {
         }
     }
 
-    fn failed(&mut self, why: Failure) {
+    fn failed(&mut self, purpose: Purpose, why: Failure) {
         self.scan = None;
+        if purpose == Purpose::Sudo {
+            return self.sudo_failed();
+        }
         let now = self.clock.now();
         let delay = if why == Failure::NobodyFound {
             // Nobody to tell: the pill just closes.

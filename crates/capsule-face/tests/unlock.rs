@@ -8,7 +8,7 @@
 use capsule_core::{FaceLiveness, FaceScan, FaceSettings, PlatformEvent};
 use capsule_face::{
     camera::{Access, Camera},
-    engine::{Command, Engine, Parts, Places, Thresholds},
+    engine::{Command, Engine, Parts, Places, Sudo, SudoRequest, Thresholds},
     liveness::Liveness,
     lock::{Lock, LockEvent, Readiness},
     store::{Sample, Store},
@@ -218,6 +218,13 @@ struct Outcome {
 }
 
 /// Learns Armstrong as he was in 1969.
+struct NoSudo;
+
+impl Sudo for NoSudo {
+    fn watch(&self, _: Box<dyn Fn(SudoRequest) + Send>) {}
+    fn listen(&self, _: bool) {}
+}
+
 fn learn(vision: &dyn Vision, vault: &Fake, folder: &Folder) {
     let frame = Frame {
         id: 1,
@@ -269,6 +276,7 @@ fn look(name: &str, scene: RgbImage, liveness: FaceLiveness) -> Outcome {
         liveness: Box::new(|thorough| Box::new(Liveness::new(thorough))),
         thresholds: Thresholds::default(),
         folder: folder.0.clone(),
+        sudo: Arc::new(NoSudo),
     };
     let (events, seen) = channel();
     let engine = Engine::spawn(parts, events);

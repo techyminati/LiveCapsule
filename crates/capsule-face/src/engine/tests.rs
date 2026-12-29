@@ -21,6 +21,8 @@ const STRANGER: [f32; 3] = [0.0, 1.0, 0.0];
 const MODEL: &str = "fake-1";
 const DAY: u64 = 24 * 60 * 60;
 
+mod sudo;
+
 type Hook = Box<dyn FnOnce(&mut World) + Send>;
 type Break = (&'static str, fn(&mut Rig));
 
@@ -38,6 +40,10 @@ struct World {
     unlock_ignored: bool,
     typed: Vec<Option<Vec<u8>>>,
     space_watched: Vec<bool>,
+    // What `sudo` was told: `None` for a no. And which of them gave up.
+    sudo_listening: bool,
+    sudo_answers: Vec<(usize, Option<Vec<u8>>)>,
+    sudo_gone: Vec<usize>,
     // The place.
     trusted: bool,
     says_so: bool,
@@ -347,6 +353,7 @@ fn core(
         }),
         thresholds: Thresholds::default(),
         folder: folder.to_path_buf(),
+        sudo: Arc::new(fake.clone()),
     };
     Core::new(
         parts,
@@ -398,6 +405,9 @@ impl Rig {
             unlock_ignored: false,
             typed: Vec::new(),
             space_watched: Vec::new(),
+            sudo_listening: false,
+            sudo_answers: Vec::new(),
+            sudo_gone: Vec::new(),
             trusted: true,
             says_so: false,
             heard: Vec::new(),

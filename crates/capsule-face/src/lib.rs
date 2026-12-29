@@ -44,7 +44,7 @@ pub use os::setup::setup_command;
 #[path = "os/windows/logic.rs"]
 mod windows_logic;
 
-/// Only the Mac has these: a tap on the trackpad, and the permission that the
-/// space bar needs.
+/// Only the Mac has these: a tap on the trackpad, the permission that the space
+/// bar needs, and face unlock for `sudo`.
 #[cfg(target_os = "macos")]
-pub use os::{haptic, input_monitoring};
+pub use os::{haptic, input_monitoring, sudo};
