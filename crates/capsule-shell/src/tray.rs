@@ -73,6 +73,8 @@ pub enum FaceAction {
     /// Asks the person to prove who they are, to open the vault.
     UnlockVault,
     SetUp,
+    /// Lets the face answer `sudo` in a terminal. Only on macOS.
+    Sudo,
     OnWake,
     OnLock,
     /// On macOS, and on Linux under X11.
@@ -351,6 +353,10 @@ fn face_entries(state: &TrayState) -> Vec<Entry> {
     ));
     entries.push(face_entry(FaceAction::SetUp, "Set Up\u{2026}"));
     entries.push(Entry::Separator);
+    if cfg!(target_os = "macos") {
+        entries.push(face_entry(FaceAction::Sudo, "Use for sudo in Terminal"));
+        entries.push(Entry::Separator);
+    }
     entries.push(submenu("Scan On", scan_on()));
     entries.push(submenu("Match", matching()));
     entries.push(submenu("Spoof Check", liveness()));
@@ -635,6 +641,7 @@ fn fixed_actions() -> Vec<TrayAction> {
         F::SetPassword,
         F::UnlockVault,
         F::SetUp,
+        F::Sudo,
         F::OnWake,
         F::OnLock,
         F::OnSpace,
@@ -728,6 +735,7 @@ fn face_id(action: &FaceAction) -> String {
         FaceAction::SetPassword => "face-password".into(),
         FaceAction::UnlockVault => "face-unlock".into(),
         FaceAction::SetUp => "face-setup".into(),
+        FaceAction::Sudo => "face-sudo".into(),
         FaceAction::OnWake => "face-wake".into(),
         FaceAction::OnLock => "face-lock".into(),
         FaceAction::OnSpace => "face-space".into(),
@@ -915,6 +923,7 @@ fn face_checked(action: &FaceAction, state: &TrayState) -> Option<bool> {
     let face = &state.face;
     Some(match action {
         FaceAction::Toggle => settings.enabled,
+        FaceAction::Sudo => settings.sudo,
         FaceAction::OnWake => settings.on_wake,
         FaceAction::OnLock => settings.on_lock,
         FaceAction::OnSpace => settings.on_space,
@@ -1657,10 +1666,11 @@ mod tests {
         if cfg!(not(target_os = "linux")) {
             expected.push("Set Password\u{2026}");
         }
+        expected.extend(["Confirm It's You\u{2026}", "Set Up\u{2026}", "---"]);
+        if cfg!(target_os = "macos") {
+            expected.extend(["Use for sudo in Terminal", "---"]);
+        }
         expected.extend([
-            "Confirm It's You\u{2026}",
-            "Set Up\u{2026}",
-            "---",
             "Scan On",
             "Match",
             "Spoof Check",

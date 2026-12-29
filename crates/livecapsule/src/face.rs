@@ -50,8 +50,20 @@ enum Answer {
     /// The person agreed to it.
     Install,
     Installed(Result<(), String>),
+    /// The person wants the face to answer `sudo`.
+    Sudo,
+    SudoInstalled(Result<Done, String>),
+    SudoRemoved(Result<Done, String>),
     Cameras(Vec<CameraInfo>),
     Choices(Choices),
+}
+
+/// How a request to an administrator ended, unless it failed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Done {
+    Yes,
+    #[allow(dead_code)] // MERGE: drop this once the real call is in.
+    Canceled,
 }
 
 /// What there is once it is in use.
@@ -239,6 +251,24 @@ impl FaceUnlock {
                 self.setup = Some(SetUp::default());
             }
             FaceAction::SetUp => self.setup = Some(SetUp::default()),
+            // A dialog is open already.
+            FaceAction::Sudo if self.asking => {}
+            FaceAction::Sudo if settings.sudo => {
+                // Off at once, whatever happens to the part.
+                settings.sudo = false;
+                prompt::come_forward();
+                self.change_sudo(false, Answer::SudoRemoved);
+            }
+            FaceAction::Sudo => {
+                let question = Question {
+                    title: SUDO.0.into(),
+                    detail: SUDO.1.into(),
+                    button: "Continue".into(),
+                    destructive: false,
+                };
+                prompt::come_forward();
+                self.confirm(question, Answer::Sudo);
+            }
             FaceAction::UnlockVault => self.send_and_tell(Command::OpenVault),
             FaceAction::SetPassword => self.send_and_tell(Command::SetPassword),
             FaceAction::AddFace => self.ask_for_name(),
@@ -408,7 +438,13 @@ impl FaceUnlock {
                     places.turn_off()?;
                     places.change(|choices| *choices = Choices::default())
                 });
-                self.install(|lock| lock.tear_down());
+                self.install(|lock| {
+                    let down = lock.tear_down();
+                    if sudo_installed() && change_sudo(false) != Ok(Done::Yes) {
+                        prompt::tell(SUDO_LEFT.0, SUDO_LEFT.1);
+                    }
+                    down
+                });
             }
             Answer::TrustLocation(name) => {
                 prompt::come_forward();
@@ -422,6 +458,22 @@ impl FaceUnlock {
             Answer::Installed(Err(error)) => {
                 self.setup = None;
                 prompt::tell("Face Unlock", &sentence(&error));
+            }
+            Answer::Sudo => {
+                prompt::come_forward();
+                self.change_sudo(true, Answer::SudoInstalled);
+            }
+            Answer::SudoInstalled(Ok(Done::Yes)) => settings.sudo = true,
+            Answer::SudoInstalled(Ok(Done::Canceled)) => {}
+            Answer::SudoInstalled(Err(error)) => {
+                prompt::tell("Face Unlock for sudo", &sentence(&error));
+            }
+            Answer::SudoRemoved(Ok(Done::Yes)) => {}
+            Answer::SudoRemoved(result) => {
+                if let Err(error) = result {
+                    log::warn!("sudo is as before: {error}");
+                }
+                prompt::tell(SUDO_LEFT.0, SUDO_LEFT.1);
             }
             Answer::Cameras(cameras) => self.cameras = cameras,
             Answer::Choices(choices) => self.choices = choices,
@@ -438,6 +490,13 @@ impl FaceUnlock {
         apart("face-install", move || {
             reply(Answer::Installed(job(&*lock)));
         });
+    }
+
+    /// Adds or removes the part of `sudo`, which asks for an administrator.
+    fn change_sudo(&mut self, on: bool, then: fn(Result<Done, String>) -> Answer) {
+        self.asking = true;
+        let reply = self.reply();
+        apart("face-sudo", move || reply(then(change_sudo(on))));
     }
 
     /// Looks at where things stand, and takes the next step of the set-up.
@@ -632,6 +691,41 @@ impl FaceUnlock {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+fn change_sudo(_on: bool) -> Result<Done, String> {
+    // MERGE: call capsule_face::sudo::install() or remove() here.
+    Err("not connected".into())
+}
+
+#[cfg(target_os = "macos")]
+fn sudo_installed() -> bool {
+    // MERGE: capsule_face::sudo::installed()
+    false
+}
+
+/// Only macOS has the part, and only its menu offers it.
+#[cfg(not(target_os = "macos"))]
+fn change_sudo(_on: bool) -> Result<Done, String> {
+    Err("face unlock for sudo needs a Mac".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sudo_installed() -> bool {
+    false
+}
+
+const SUDO: (&str, &str) = (
+    "Use Face Unlock for sudo?",
+    "When a command in Terminal asks for your password, LiveCapsule asks you to allow it \
+     and then looks for your face. macOS asks for an administrator once, to add a small \
+     part to sudo. Your password keeps working.",
+);
+const SUDO_LEFT: (&str, &str) = (
+    "The sudo Part Is Still There",
+    "It does no harm, and sudo asks for your password as usual. To remove it, switch \
+     Use for sudo in Terminal on and off again, or choose Reset Face Unlock.",
+);
 
 fn apart(name: &str, job: impl FnOnce() + Send + 'static) {
     if let Err(error) = thread::Builder::new().name(name.into()).spawn(job) {
@@ -891,6 +985,17 @@ mod tests {
         assert_eq!(note(&status, &Gate::Untrusted, false), None);
         status.missing.push(Missing::Unsupported);
         assert!(note(&status, &Gate::Untrusted, false).is_some());
+    }
+
+    #[test]
+    fn sudo_is_only_on_once_its_part_is_in() {
+        let (events, _kept) = channel();
+        let mut settings = FaceSettings::default();
+        let mut face = FaceUnlock::new(events, settings);
+        face.answered(Answer::SudoInstalled(Ok(Done::Canceled)), &mut settings);
+        assert!(!settings.sudo);
+        face.answered(Answer::SudoInstalled(Ok(Done::Yes)), &mut settings);
+        assert!(settings.sudo);
     }
 
     #[test]
