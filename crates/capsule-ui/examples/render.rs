@@ -2,7 +2,7 @@
 // © 2019 – 2026 The CipherOS Project. All Rights Reserved.
 // Licensed under the CipherOS License 2.0. See the LICENSE file.
 
-//! `render <out.png> <state> [scale] [notch]`: draws one state over a striped wallpaper.
+//! `render <out.png> <state> [scale] [notch|WxH]`: draws one state over a striped wallpaper.
 
 use capsule_core::*;
 use capsule_ui::IslandView;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as Area, Transform};
 
-/// A 13-inch MacBook Air.
+/// A 13-inch MacBook Air, what "notch" stands for.
 const NOTCH: Notch = Notch {
     width: 179.0,
     height: 32.0,
@@ -24,7 +24,8 @@ const STATES: &str = "idle compact expanded paused charging low home home24 home
      micmutedidle micmutedtimer micmutedcard michover micalert micalerton playhover \
      facewait faceslide faceswing facescan facebreath facehover facerings facedrawing faceunlocked facefail faceshake \
      facefailed faceclosing miniscan miniunlocked minifailed facehidden faceaway faceawayopening enrollstart enrollfirst enrollring \
-     enrollturn enrollback enrollcloser enrollmerge enrolldone";
+     enrollturn enrollback enrollcloser enrollmerge enrolldone \
+     sudo sudo-scan sudo-allowed sudo-failed";
 
 fn block(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), ts: Transform) {
     let mut paint = Paint::default();
@@ -216,7 +217,26 @@ fn enroll(view: &mut IslandView, state: &str, run: &mut Run<'_>) {
     );
 }
 
-fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
+fn sudo(view: &mut IslandView, state: &str, run: &mut Run<'_>) {
+    let mut ask = SudoAsk {
+        command: "apt-get install --yes build-essential libssl-dev pkg-config cmake ninja-build"
+            .into(),
+        step: SudoStep::Asking,
+    };
+    let now = run(view, 16);
+    view.set_sudo(Some(ask.clone()), now);
+    let now = run(view, 1200);
+    ask.step = match state {
+        "sudo-scan" => SudoStep::Scanning,
+        "sudo-allowed" => SudoStep::Allowed,
+        "sudo-failed" => SudoStep::Failed,
+        _ => return,
+    };
+    view.set_sudo(Some(ask), now);
+    run(view, 1500);
+}
+
+fn render(state: &str, scale: f32, notched: Option<Notch>) -> Option<Pixmap> {
     let (width, height) = (
         (WINDOW_WIDTH * scale) as u32,
         (WINDOW_HEIGHT * scale) as u32,
@@ -224,9 +244,7 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     let mut island = Pixmap::new(width, height)?;
     let mut now = Instant::now();
     let mut view = IslandView::new(Settings::default(), false, now);
-    if notched {
-        view.set_notch(Some(NOTCH), now);
-    }
+    view.set_notch(notched, now);
     let mut run = |view: &mut IslandView, millis: u64| {
         for _ in 0..millis / 16 {
             now += Duration::from_millis(16);
@@ -259,6 +277,8 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
         face(&mut view, state, &mut run);
     } else if state.starts_with("enroll") {
         enroll(&mut view, state, &mut run);
+    } else if state.starts_with("sudo") {
+        sudo(&mut view, state, &mut run);
     } else {
         match state {
             "idle" => {}
@@ -444,8 +464,9 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
         state,
         "meeting" | "meetingcard" | "break" | "breakcard" | "shelf" | "shelfmusic"
     );
-    let still =
-        state.starts_with("face") || state.starts_with("mini") || state.starts_with("enroll");
+    let still = ["face", "mini", "enroll", "sudo"]
+        .iter()
+        .any(|kind| state.starts_with(kind));
     let wait = match state {
         _ if still => 0,
         _ if long => 8000,
@@ -508,11 +529,11 @@ fn render(state: &str, scale: f32, notched: bool) -> Option<Pixmap> {
     }
     let paint = PixmapPaint::default();
     wallpaper.draw_pixmap(0, 0, island.as_ref(), &paint, Transform::identity(), None);
-    if notched {
+    if let Some(notch) = notched {
         // The housing itself, in gray so that the island shows around it.
-        let x = (WINDOW_WIDTH - NOTCH.width) / 2.0;
+        let x = (WINDOW_WIDTH - notch.width) / 2.0;
         let gray = (0x3a, 0x3a, 0x3c);
-        block(&mut wallpaper, x, 0.0, NOTCH.width, NOTCH.height, gray, ts);
+        block(&mut wallpaper, x, 0.0, notch.width, notch.height, gray, ts);
     }
     Some(wallpaper)
 }
@@ -524,7 +545,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let scale = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.0f32);
-    let notched = args.get(3).is_some_and(|s| s == "notch");
+    // "notch", or a housing's size such as "221x39".
+    let notched = args.get(3).and_then(|s| {
+        if s == "notch" {
+            return Some(NOTCH);
+        }
+        let (width, height) = s.split_once('x')?;
+        Some(Notch {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+        })
+    });
     if !STATES.split(' ').any(|s| s == state) || !(0.5..=8.0).contains(&scale) {
         eprintln!("unknown state or scale");
         return ExitCode::FAILURE;

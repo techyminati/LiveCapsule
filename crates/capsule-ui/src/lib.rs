@@ -10,6 +10,7 @@ mod files;
 mod model;
 mod scene;
 mod spring;
+mod sudo;
 mod tween;
 
 use capsule_core::*;
@@ -104,6 +105,14 @@ impl Action {
     }
 }
 
+/// What can have the whole island.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Owner {
+    Face,
+    Enrolling,
+    Sudo,
+}
+
 pub struct IslandView {
     stage: Stage,
     settings: Settings,
@@ -113,8 +122,9 @@ pub struct IslandView {
     /// island while they are up.
     face: face::Face,
     enrolling: enrolling::Card,
+    sudo: sudo::Card,
     /// Who has it: `true` for the face unlock, `false` for the card.
-    taken: Option<bool>,
+    taken: Option<Owner>,
     /// Behind someone else's fullscreen window.
     covered: bool,
     reduced_motion: bool,
@@ -213,6 +223,7 @@ impl IslandView {
             reduced_motion,
             face: face::Face::new(now),
             enrolling: enrolling::Card::new(now),
+            sudo: sudo::Card::new(now),
             taken: None,
             covered: false,
             model: Model::default(),
@@ -303,10 +314,17 @@ impl IslandView {
         self.hand_over(now);
     }
 
-    /// The card that learns a face, or `None` to put it away.
-    /// What `sudo` asks, or `None` when that is over.
-    pub fn set_sudo(&mut self, _ask: Option<SudoAsk>, _now: Instant) {}
+    /// What `sudo` asks, or `None` when that is over. It shows even while the
+    /// island is switched off, or `sudo` would wait for nothing.
+    pub fn set_sudo(&mut self, ask: Option<SudoAsk>, now: Instant) {
+        self.step(now);
+        let from = self.island_size();
+        self.sudo
+            .set(ask, self.stage, from, self.reduced_motion, now);
+        self.hand_over(now);
+    }
 
+    /// The card that learns a face, or `None` to put it away.
     pub fn set_enrolling(&mut self, enrolling: Option<Enrolling>, now: Instant) {
         self.step(now);
         let from = self.island_size();
@@ -319,9 +337,20 @@ impl IslandView {
         (self.width.value, self.height.value)
     }
 
+    /// Who has the island to itself, the first of them first.
+    fn owner(&self) -> Option<Owner> {
+        if self.face.owns() {
+            Some(Owner::Face)
+        } else if self.enrolling.owns() {
+            Some(Owner::Enrolling)
+        } else {
+            self.sudo.owns().then_some(Owner::Sudo)
+        }
+    }
+
     /// Takes the island from the rest, or gives it back.
     fn hand_over(&mut self, now: Instant) {
-        let owner = (self.face.owns() || self.enrolling.owns()).then(|| self.face.owns());
+        let owner = self.owner();
         let before = std::mem::replace(&mut self.taken, owner);
         if before.is_some() == owner.is_some() {
             return;
@@ -330,11 +359,11 @@ impl IslandView {
         self.model.hold(owner.is_some(), now);
         self.pointer = None;
         self.pressed = None;
-        if let (Some(face), None) = (before, owner) {
-            let (width, height) = if face {
-                self.face.size()
-            } else {
-                self.enrolling.size()
+        if let (Some(had), None) = (before, owner) {
+            let (width, height) = match had {
+                Owner::Face => self.face.size(),
+                Owner::Enrolling => self.enrolling.size(),
+                Owner::Sudo => self.sudo.size(),
             };
             self.width = Spring::new(width);
             self.height = Spring::new(height);
@@ -658,6 +687,7 @@ impl IslandView {
         self.stage = Stage { notch };
         self.face.place(self.stage, self.reduced_motion);
         self.enrolling.place(self.stage, self.reduced_motion);
+        self.sudo.place(self.stage, self.reduced_motion);
         self.refresh(now);
         // Another display is not something to animate between.
         self.width.snap();
@@ -679,6 +709,9 @@ impl IslandView {
         }
         if self.enrolling.owns() {
             return self.enrolling.pointer(event, now);
+        }
+        if self.sudo.owns() {
+            return self.sudo.pointer(event, now);
         }
         let scrubbed = self.model.scrub;
         let mut command = None;
@@ -763,6 +796,9 @@ impl IslandView {
         if self.enrolling.owns() {
             return self.enrolling.draw(canvas, self.painter.text(), now);
         }
+        if self.sudo.owns() {
+            return self.sudo.draw(canvas, self.painter.text(), now);
+        }
         if self.swap.done(now) {
             self.previous = None;
         }
@@ -836,11 +872,11 @@ impl IslandView {
     }
 
     pub fn next_frame(&self, now: Instant) -> NextFrame {
-        if self.taken.is_some() {
-            let own = if self.face.owns() {
-                self.face.next_frame(now)
-            } else {
-                self.enrolling.next_frame(now)
+        if let Some(owner) = self.taken {
+            let own = match owner {
+                Owner::Face => self.face.next_frame(now),
+                Owner::Enrolling => self.enrolling.next_frame(now),
+                Owner::Sudo => self.sudo.next_frame(now),
             };
             // A countdown behind it still has to end on time.
             return match (own, self.model.next_deadline(now)) {
@@ -950,6 +986,9 @@ impl IslandView {
         if self.enrolling.owns() {
             return self.enrolling.hit_region();
         }
+        if self.sudo.owns() {
+            return self.sudo.hit_region();
+        }
         if self.hidden {
             return Rect::default();
         }
@@ -1003,6 +1042,7 @@ impl IslandView {
         }
         self.face.advance(now);
         self.enrolling.advance(now);
+        self.sudo.advance(now);
         self.hand_over(now);
         self.model.tick(now);
     }
@@ -3281,5 +3321,116 @@ mod tests {
         let card = view.hit_region();
         let (x, y) = (card.x + card.width - 32.0, NOTCH.height + 14.0);
         assert_eq!(click(&mut view, x, y, now), None);
+    }
+
+    fn ask(step: SudoStep) -> Option<SudoAsk> {
+        Some(SudoAsk {
+            command: "apt-get install --yes ".repeat(20),
+            step,
+        })
+    }
+
+    /// The two places of the buttons on a floating card.
+    const PASSWORD: (f32, f32) = (130.0, 105.0);
+    const ALLOW: (f32, f32) = (290.0, 105.0);
+
+    #[test]
+    fn sudo_takes_the_island_and_asks_for_a_click() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_media(Some(track("a")), now);
+        view.set_sudo(ask(SudoStep::Asking), now);
+        let now = run(&mut view, now, 2000);
+        let card = view.hit_region();
+        assert_eq!((card.width, card.height), (309.0, 132.0));
+        assert_eq!(view.next_frame(now), NextFrame::Idle);
+        assert_eq!(click(&mut view, 210.0, 40.0, now), None);
+        view.pointer(
+            PointerEvent::Moved {
+                x: ALLOW.0,
+                y: ALLOW.1,
+            },
+            now,
+        );
+        assert_eq!(
+            click(&mut view, ALLOW.0, ALLOW.1, now),
+            Some(Action::AllowSudo)
+        );
+        assert_eq!(click(&mut view, ALLOW.0, ALLOW.1, now), None);
+        assert_eq!(
+            click(&mut view, PASSWORD.0, PASSWORD.1, now),
+            Some(Action::DeclineSudo)
+        );
+        view.set_sudo(None, now);
+        let now = run(&mut view, now, 1500);
+        assert_eq!(view.hit_region().width, 126.0);
+        assert!(matches!(view.next_frame(now), NextFrame::At(_)));
+    }
+
+    #[test]
+    fn a_press_as_the_sudo_card_opens_does_nothing() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_sudo(ask(SudoStep::Asking), now);
+        let now = run(&mut view, now, 400);
+        assert_eq!(click(&mut view, ALLOW.0, ALLOW.1, now), None);
+        let now = run(&mut view, now, 200);
+        assert_eq!(
+            click(&mut view, ALLOW.0, ALLOW.1, now),
+            Some(Action::AllowSudo)
+        );
+        // Nor does the second click of a double one, on the button that moved.
+        view.set_sudo(ask(SudoStep::Scanning), now);
+        assert_eq!(click(&mut view, ALLOW.0, ALLOW.1, now), None);
+        let now = run(&mut view, now, 600);
+        assert_eq!(view.next_frame(now), NextFrame::Now);
+        assert_eq!(
+            click(&mut view, ALLOW.0, ALLOW.1, now),
+            Some(Action::DeclineSudo)
+        );
+    }
+
+    #[test]
+    fn a_sudo_result_plays_out_and_the_card_rests() {
+        for (step, shown, gone) in [
+            (SudoStep::Allowed, 1500, 2600),
+            (SudoStep::Failed, 3500, 5000),
+        ] {
+            let now = Instant::now();
+            let mut view = view(now);
+            view.set_sudo(ask(SudoStep::Scanning), now);
+            let now = run(&mut view, now, 1000);
+            view.set_sudo(ask(step), now);
+            view.set_sudo(None, now);
+            let later = run(&mut view, now, shown);
+            assert_eq!(view.hit_region().height, 88.0);
+            assert!(matches!(view.next_frame(later), NextFrame::At(_)));
+            run(&mut view, later, gone - shown);
+            assert_eq!(view.hit_region().width, 66.0);
+        }
+    }
+
+    #[test]
+    fn sudo_shows_on_an_island_that_is_off_and_clears_the_housing() {
+        let now = Instant::now();
+        let mut view = view(now);
+        view.set_settings(
+            Settings {
+                show_island: false,
+                ..Settings::default()
+            },
+            now,
+        );
+        view.set_notch(Some(NOTCH), now);
+        view.set_sudo(ask(SudoStep::Asking), now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.hit_region().width, 309.0);
+        assert!(housing_is_clear(&mut view, now));
+        view.set_enrolling(Some(learning()), now);
+        let now = run(&mut view, now, 2000);
+        assert_eq!(view.hit_region().width, 300.0);
+        view.set_enrolling(None, now);
+        run(&mut view, now, 1500);
+        assert_eq!(view.hit_region().width, 309.0);
     }
 }
