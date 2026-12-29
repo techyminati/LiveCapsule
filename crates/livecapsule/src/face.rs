@@ -554,6 +554,15 @@ impl FaceUnlock {
         self.send(Command::ScanNow);
     }
 
+    /// What the person said to `sudo` on the island.
+    pub fn answer_sudo(&mut self, allow: bool) {
+        self.send(if allow {
+            Command::AllowSudo
+        } else {
+            Command::DeclineSudo
+        });
+    }
+
     pub fn cancel_enrolling(&mut self) {
         self.setup = None;
         self.send(Command::CancelEnroll);

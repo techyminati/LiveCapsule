@@ -214,6 +214,9 @@ pub enum Command {
     /// Asks the person to prove who they are, once the screen is not locked.
     OpenVault,
     CloseVault,
+    /// The person allowed what `sudo` asks: look for their face.
+    AllowSudo,
+    DeclineSudo,
 }
 
 /// Something between the face unlock and working.
@@ -650,6 +653,7 @@ impl Core {
                 self.open_vault("use face unlock");
             }
             Command::CloseVault => self.close_vault(),
+            Command::AllowSudo | Command::DeclineSudo => {}
         }
     }
 

@@ -286,6 +286,8 @@ pub enum PlatformEvent {
     Face(FaceScan),
     /// `None` when it is over, or was cancelled.
     Enrolling(Option<Enrolling>),
+    /// `None` when it is over. Only on macOS.
+    Sudo(Option<SudoAsk>),
     /// A face has just unlocked the computer. Also when nothing is shown of it.
     FaceUnlocked,
     /// The face unlock's own state has changed, so its menu may have to.

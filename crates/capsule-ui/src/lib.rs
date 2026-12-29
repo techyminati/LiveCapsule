@@ -88,6 +88,10 @@ pub enum Action {
     ScanFace,
     /// Put the card away that is learning a face.
     CancelEnrolling,
+    /// Let the face answer `sudo`: this starts the scan.
+    AllowSudo,
+    /// Have `sudo` ask for the password instead.
+    DeclineSudo,
 }
 
 impl Action {
@@ -300,6 +304,9 @@ impl IslandView {
     }
 
     /// The card that learns a face, or `None` to put it away.
+    /// What `sudo` asks, or `None` when that is over.
+    pub fn set_sudo(&mut self, _ask: Option<SudoAsk>, _now: Instant) {}
+
     pub fn set_enrolling(&mut self, enrolling: Option<Enrolling>, now: Instant) {
         self.step(now);
         let from = self.island_size();

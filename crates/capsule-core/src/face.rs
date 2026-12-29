@@ -55,6 +55,25 @@ pub struct Enrolling {
     pub preview: Option<Arc<Preview>>,
 }
 
+/// Where the question is that `sudo` asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SudoStep {
+    /// Waits for the person to allow it on the island. No camera is on.
+    Asking,
+    Scanning,
+    Allowed,
+    /// Nobody was recognized. The terminal asks for the password.
+    Failed,
+}
+
+/// `sudo` in a terminal waits for the person's face.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SudoAsk {
+    /// What is about to run, on one line, such as "apt update".
+    pub command: String,
+    pub step: SudoStep,
+}
+
 /// How alike two faces must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +176,8 @@ pub struct FaceSettings {
     /// Days without an unlock after which the person has to prove who they are
     /// again. 0 for never.
     pub idle_days: u8,
+    /// Answers `sudo` in a terminal too. Only on macOS.
+    pub sudo: bool,
 }
 
 impl Default for FaceSettings {
@@ -178,6 +199,7 @@ impl Default for FaceSettings {
             sound: false,
             haptics: true,
             idle_days: 30,
+            sudo: false,
         }
     }
 }

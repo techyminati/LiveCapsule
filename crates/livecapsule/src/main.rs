@@ -196,6 +196,14 @@ impl App {
                 self.face.cancel_enrolling();
                 Ok(())
             }
+            Some(Action::AllowSudo) => {
+                self.face.answer_sudo(true);
+                Ok(())
+            }
+            Some(Action::DeclineSudo) => {
+                self.face.answer_sudo(false);
+                Ok(())
+            }
             None => Ok(()),
         };
         if let Err(error) = opened {
@@ -429,6 +437,7 @@ impl App {
                 self.view.set_face(scan, self.settings.face.style, now);
             }
             PlatformEvent::Enrolling(enrolling) => self.view.set_enrolling(enrolling, now),
+            PlatformEvent::Sudo(ask) => self.view.set_sudo(ask, now),
             PlatformEvent::EdgeLight(on) => self.edge_light = on,
             PlatformEvent::FaceUnlocked => self.face.unlocked(&self.settings.face),
             PlatformEvent::FaceChanged => {
